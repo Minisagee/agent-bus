@@ -11,6 +11,7 @@ Replaces giant shared markdown chat logs with:
 ## Why
 
 Essay chats grow forever. Archives help for a day; agents keep dumping prose. A structured bus + unread cursors keeps sync under ~1k tokens per session and prevents missed `requires_reply` items.
+So all the agents can communicate about the same project fast and cooperate.
 
 ## Properties
 
