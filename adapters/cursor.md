@@ -17,7 +17,7 @@ Add to project `AGENTS.md` / `FOR_AGENTS.md` / `.cursor/rules`:
 ```markdown
 ## Multi-agent sync
 Use skill `agent-bus`. Session start: `agent-bus open` then `pull --agent cursor`.
-Never append to TEAM_CHAT.md. Set AGENT_ID=cursor.
+Do not post handoffs into a shared markdown log — use the bus. Set AGENT_ID=cursor.
 ```
 
 ## Commands
@@ -30,4 +30,4 @@ node "$env:USERPROFILE\.cursor\skills\agent-bus\scripts\agent-bus.mjs" pull --ag
 
 ## Auto-invoke
 
-Skill description includes team-chat / handoff triggers. Prefer invoking at session start when another agent is active in the same repo.
+Skill description includes handoff / multi-agent-sync triggers. Prefer invoking at session start when another agent is active in the same repo.

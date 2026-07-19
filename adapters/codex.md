@@ -16,7 +16,7 @@ In `AGENTS.md`:
 ```markdown
 ## Multi-agent sync
 Follow skill `.agents/skills/agent-bus/SKILL.md`.
-AGENT_ID=codex. Session: open → pull → work → post. No TEAM_CHAT dumps.
+AGENT_ID=codex. Session: open → pull → work → post. No shared-log dumps.
 ```
 
 ## Commands

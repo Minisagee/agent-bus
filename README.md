@@ -2,7 +2,7 @@
 
 Token-cheap **multi-agent coordination skill** for Cursor, Claude Code, Codex, Gemini, and similar harnesses.
 
-Replaces giant shared `TEAM_CHAT.md` logs with:
+Replaces giant shared markdown chat logs with:
 
 1. **OPEN.md** — hot state (lanes, claims, pending)
 2. **inbox.jsonl** — append-only short messages

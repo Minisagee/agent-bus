@@ -1,17 +1,18 @@
 ---
 name: agent-bus
 description: >-
-  Token-cheap multi-agent team bus (Cursor, Claude Code, Codex, Gemini, etc.).
-  Coordinates handoffs via OPEN.md + append-only inbox.jsonl + per-agent cursors
-  instead of giant TEAM_CHAT logs. Use when collaborating with another agent,
-  starting a shared session, posting handoffs, claiming files, checking unread
-  messages, ack/requires_reply, or when the user mentions agent bus, team chat,
-  multi-agent sync, or inbox.
+  Token-cheap coordination bus for multiple AI coding agents (Cursor, Claude
+  Code, Codex, Gemini, etc.) working the same project. Coordinates handoffs
+  via OPEN.md + append-only inbox.jsonl + per-agent cursors instead of a
+  shared markdown log everyone appends essays to. Use when collaborating with
+  another agent, starting a shared session, posting handoffs, claiming files,
+  checking unread messages, ack/requires_reply, or when the user mentions
+  agent bus, multi-agent sync, or inbox.
 ---
 
 # Agent Bus
 
-Stop writing essay posts into shared markdown chats. Use this bus.
+Stop appending essay posts to a shared markdown log. Use this bus.
 
 ## Model (3 layers)
 
@@ -27,8 +28,8 @@ Bus root: `.agent-bus/` (default) or `docs/agent_sync/` if `bus.config.json` is 
 
 - Session start on a multi-agent project
 - Before / after a handoff to another agent
-- User says team chat, inbox, claim, ack, agent sync
-- You would otherwise append to `TEAM_CHAT.md`
+- User says inbox, claim, ack, agent sync, handoff
+- You would otherwise append a status update to a shared markdown log
 
 ## Session protocol (mandatory)
 
@@ -101,7 +102,7 @@ node scripts/agent-bus.mjs compact --days 14
 
 ## Anti-patterns
 
-- Appending long markdown "posts" to TEAM_CHAT / shared logs
+- Appending long markdown "posts" to a shared log file
 - Dual-writing prose + JSONL (JSONL only)
 - Reading full inbox or archives at session start
 - `requires_reply` without later `ack`/`resolves`

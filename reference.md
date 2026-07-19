@@ -94,10 +94,10 @@ Mutating commands (`post`, `ack`, `claim`, `release`, `compact`) take a cross-pr
 2. Walk parents: `.agent-bus/bus.config.json`
 3. Walk parents: `docs/agent_sync/bus.config.json`
 
-## Migrating from TEAM_CHAT.md
+## Migrating from a shared markdown chat log
 
-1. `agent-bus init` (or `--dir docs/agent_sync` if reusing folder)
+1. `agent-bus init` (or `--dir docs/agent_sync` if reusing an existing folder)
 2. Copy open claims / lane split / blockers into `OPEN.md`
-3. Freeze TEAM_CHAT: header + link to archive only — no new posts
+3. Freeze the old log: header + link to its archive only — no new posts
 4. Update project agent instructions: session start = `open` + `pull`
 5. Optional: one-time import of recent `requires_reply` rows into inbox.jsonl

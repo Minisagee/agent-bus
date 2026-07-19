@@ -22,12 +22,13 @@ In `CLAUDE.md`:
 ## Multi-agent sync
 Skill: agent-bus (`~/.claude/skills/agent-bus`).
 Session start: `node ~/.claude/skills/agent-bus/scripts/agent-bus.mjs open`
-then `pull --agent claude_code`. Do not write TEAM_CHAT essays.
+then `pull --agent claude_code`. Do not write long-form status updates
+into a shared markdown log — post to the bus instead.
 ```
 
 ## Agent id
 
-Use `claude_code` as `--from` / `--agent` (matches common TEAM_CHAT conventions).
+Use `claude_code` as `--from` / `--agent`.
 
 ## Slash-style habit
 
