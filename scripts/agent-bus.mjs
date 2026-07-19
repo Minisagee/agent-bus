@@ -15,8 +15,8 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, "..");
-const MAX_BODY = 800;
-const VALID_KINDS = new Set([
+const DEFAULT_MAX_BODY = 800;
+const DEFAULT_KINDS = [
   "fyi",
   "task",
   "request",
@@ -27,11 +27,18 @@ const VALID_KINDS = new Set([
   "blocker",
   "claim",
   "release",
-]);
+];
+const LOCK_TIMEOUT_MS = 5000;
+const LOCK_STALE_MS = 30000;
+const STALE_CLAIM_HOURS = 24;
 
 function die(msg, code = 1) {
   console.error(`agent-bus: ${msg}`);
   process.exit(code);
+}
+
+function warn(msg) {
+  console.error(`agent-bus (warn): ${msg}`);
 }
 
 function usage() {
@@ -40,15 +47,20 @@ function usage() {
 Commands:
   init [--dir .agent-bus] [--force]   Scaffold bus in current project
   open                                Print OPEN.md + pending replies
-  pull --agent <id> [--mark]          Unread messages for agent (default: mark seen)
+  pull --agent <id> [--no-mark]       Unread messages for agent (default: mark seen)
   post --from <id> --to <id[,id]> --kind <k> --subject <s> [--body <b>]
        [--thread <id>] [--requires-reply] [--responds-to <id>] [--resolves <id>]
        [--artifact <path>]...
   ack --agent <id> --id <msg-id> [--note <text>]
+  mark --agent <id> [--id <msg-id>]   Advance cursor (to latest, or to given id)
   pending [--agent <id>]              Open requires_reply messages
+  thread --id <thread-id>             All messages in a thread
   claim --agent <id> --claim <name> [--note <text>]
-  release --claim <name>
-  status                              Short bus health summary
+  release --claim <name> [--force]    Release own claim (--force for others')
+  compact [--days 14]                 Archive old resolved messages to archive.jsonl
+  status                              Bus health + per-agent unread counts
+
+Output is compact JSON by default; add --pretty for indented.
 
 Env:
   AGENT_BUS_DIR   Override bus directory (absolute or relative to cwd)
@@ -87,6 +99,11 @@ function parseArgs(argv) {
   return args;
 }
 
+let PRETTY = false;
+function emit(obj) {
+  console.log(PRETTY ? JSON.stringify(obj, null, 2) : JSON.stringify(obj));
+}
+
 function findBusRoot(start = process.cwd()) {
   if (process.env.AGENT_BUS_DIR) {
     const p = path.resolve(process.cwd(), process.env.AGENT_BUS_DIR);
@@ -119,7 +136,19 @@ function requireBus() {
 
 function readConfig(busRoot) {
   const cfgPath = path.join(busRoot, "bus.config.json");
-  return JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  try {
+    return JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function maxBody(cfg) {
+  return Number(cfg.max_body_chars) > 0 ? Number(cfg.max_body_chars) : DEFAULT_MAX_BODY;
+}
+
+function validKinds(cfg) {
+  return new Set(Array.isArray(cfg.kinds) && cfg.kinds.length ? cfg.kinds : DEFAULT_KINDS);
 }
 
 function writeJson(file, obj) {
@@ -129,29 +158,82 @@ function writeJson(file, obj) {
 
 function readJson(file, fallback = null) {
   if (!fs.existsSync(file)) return fallback;
-  return JSON.parse(fs.readFileSync(file, "utf8"));
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return fallback;
+  }
 }
 
-function readInbox(busRoot) {
+/**
+ * Tolerant JSONL reader: a corrupt line (e.g. merge-conflict marker) must not
+ * brick the bus. Bad lines are skipped with a warning; --strict dies instead.
+ */
+function readInbox(busRoot, { strict = false } = {}) {
   const file = path.join(busRoot, "inbox.jsonl");
   if (!fs.existsSync(file)) return [];
   const text = fs.readFileSync(file, "utf8");
-  return text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((line, i) => {
-      try {
-        return JSON.parse(line);
-      } catch {
-        die(`invalid JSONL at line ${i + 1} in ${file}`);
-      }
-    });
+  const out = [];
+  let bad = 0;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    try {
+      const m = JSON.parse(line);
+      if (m && m.id) out.push(m);
+      else bad++;
+    } catch {
+      if (strict) die(`invalid JSONL at line ${i + 1} in ${file}`);
+      bad++;
+    }
+  }
+  if (bad) warn(`${bad} unparseable line(s) skipped in ${file} — check for merge conflicts`);
+  return out;
 }
 
 function appendInbox(busRoot, msg) {
   const file = path.join(busRoot, "inbox.jsonl");
   fs.appendFileSync(file, JSON.stringify(msg) + "\n", "utf8");
+}
+
+/**
+ * Cross-process mutex via atomic mkdir. Guards inbox append + claims.json +
+ * OPEN.md rewrite against concurrent agents. Stale locks (>30s) are stolen.
+ */
+function withLock(busRoot, fn) {
+  const lockDir = path.join(busRoot, ".lock");
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  for (;;) {
+    try {
+      fs.mkdirSync(lockDir);
+      break;
+    } catch {
+      try {
+        const st = fs.statSync(lockDir);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          fs.rmdirSync(lockDir);
+          continue;
+        }
+      } catch {
+        continue; // lock vanished between attempts
+      }
+      if (Date.now() > deadline) die("bus locked by another agent for >5s. Retry.");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  // die() exits mid-fn and skips finally — release on process exit too.
+  const cleanup = () => {
+    try {
+      fs.rmdirSync(lockDir);
+    } catch {}
+  };
+  process.once("exit", cleanup);
+  try {
+    return fn();
+  } finally {
+    cleanup();
+  }
 }
 
 function slugId(from, kind, subject) {
@@ -161,7 +243,8 @@ function slugId(from, kind, subject) {
     .replace(/^-|-$/g, "")
     .slice(0, 48);
   const ts = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
-  return `${base}-${ts}`;
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `${base}-${ts}${rand}`;
 }
 
 function cursorPath(busRoot, agent) {
@@ -191,7 +274,6 @@ function resolvedIds(messages) {
   for (const m of messages) {
     if (m.resolves) set.add(m.resolves);
     if (m.kind === "ack" && m.responds_to) set.add(m.responds_to);
-    if (m.kind === "reply" && m.resolves) set.add(m.resolves);
   }
   return set;
 }
@@ -206,13 +288,24 @@ function pendingMessages(messages, agent = null) {
   });
 }
 
+/**
+ * Unread = messages after the cursor, addressed to the agent, not authored by
+ * the agent (own broadcasts are noise). If last_seen_id is gone (compaction),
+ * fall back to last_seen_ts instead of replaying full history.
+ */
 function unreadSince(messages, agent, cursor) {
-  let start = 0;
-  if (cursor?.last_seen_id) {
-    const idx = messages.findIndex((m) => m.id === cursor.last_seen_id);
-    start = idx >= 0 ? idx + 1 : 0;
+  let candidates;
+  const idx = cursor?.last_seen_id
+    ? messages.findIndex((m) => m.id === cursor.last_seen_id)
+    : -1;
+  if (idx >= 0) {
+    candidates = messages.slice(idx + 1);
+  } else if (cursor?.last_seen_ts) {
+    candidates = messages.filter((m) => m.ts > cursor.last_seen_ts);
+  } else {
+    candidates = messages;
   }
-  return messages.slice(start).filter((m) => isAddressedTo(m, agent));
+  return candidates.filter((m) => m.from !== agent && isAddressedTo(m, agent));
 }
 
 const PENDING_START = "<!-- agent-bus:pending-start -->";
@@ -220,12 +313,12 @@ const PENDING_END = "<!-- agent-bus:pending-end -->";
 const CLAIMS_START = "<!-- agent-bus:claims-start -->";
 const CLAIMS_END = "<!-- agent-bus:claims-end -->";
 
-function syncOpenSections(busRoot) {
-  const openPath = path.join(busRoot, "OPEN.md");
-  if (!fs.existsSync(openPath)) return;
-  let text = fs.readFileSync(openPath, "utf8");
-  const messages = readInbox(busRoot);
+function syncOpenSections(busRoot, messages = null) {
+  if (!messages) messages = readInbox(busRoot);
   const pending = pendingMessages(messages);
+  const openPath = path.join(busRoot, "OPEN.md");
+  if (!fs.existsSync(openPath)) return pending;
+  let text = fs.readFileSync(openPath, "utf8");
   const claimsFile = path.join(busRoot, "claims.json");
   const claims = readJson(claimsFile, { claims: [] }).claims || [];
 
@@ -260,6 +353,7 @@ function syncOpenSections(busRoot) {
   text = replaceMarked(text, PENDING_START, PENDING_END, pendingBlock);
   text = replaceMarked(text, CLAIMS_START, CLAIMS_END, claimsBlock);
   fs.writeFileSync(openPath, text, "utf8");
+  return pending;
 }
 
 function replaceMarked(text, start, end, replacement) {
@@ -293,6 +387,10 @@ function cmdInit(args) {
   if (!fs.existsSync(path.join(busRoot, "claims.json")) || args.force) {
     writeJson(path.join(busRoot, "claims.json"), { claims: [] });
   }
+  const giPath = path.join(busRoot, ".gitignore");
+  if (!fs.existsSync(giPath)) {
+    fs.writeFileSync(giPath, ".lock/\n", "utf8");
+  }
 
   const cfg = readConfig(busRoot);
   cfg.created_at = cfg.created_at || new Date().toISOString();
@@ -311,10 +409,10 @@ function copyIfExists(src, dest, force) {
 
 function cmdOpen() {
   const busRoot = requireBus();
-  syncOpenSections(busRoot);
+  const messages = readInbox(busRoot);
+  const pending = syncOpenSections(busRoot, messages);
   const openPath = path.join(busRoot, "OPEN.md");
   console.log(fs.readFileSync(openPath, "utf8"));
-  const pending = pendingMessages(readInbox(busRoot));
   console.log(`\n---\npending_count: ${pending.length}`);
   console.log(`bus: ${busRoot}`);
 }
@@ -323,42 +421,47 @@ function cmdPull(args) {
   const agent = args.agent || process.env.AGENT_ID;
   if (!agent) die("pull requires --agent or AGENT_ID");
   const busRoot = requireBus();
-  syncOpenSections(busRoot);
   const messages = readInbox(busRoot);
+  syncOpenSections(busRoot, messages);
   const cursor = getCursor(busRoot, agent);
   const unread = unreadSince(messages, agent, cursor);
   const mark = args.mark !== false && args["no-mark"] !== true;
 
+  // Dedupe: a pending message already present in unread is referenced by id only.
+  const unreadIds = new Set(unread.map((m) => m.id));
+  const pendingForYou = pendingMessages(messages, agent);
+
   const out = {
     agent,
-    bus: busRoot,
-    last_seen_id: cursor.last_seen_id,
     unread_count: unread.length,
-    pending_for_you: pendingMessages(messages, agent).map(compactMsg),
+    pending_ids: pendingForYou.map((m) => m.id),
+    pending: pendingForYou.filter((m) => !unreadIds.has(m.id)).map(compactMsg),
     unread: unread.map(compactMsg),
   };
-  console.log(JSON.stringify(out, null, 2));
+  emit(out);
 
   if (mark && unread.length) {
     setCursor(busRoot, agent, unread[unread.length - 1]);
   }
 }
 
+/** Omit null/empty/false fields — every emitted char costs tokens downstream. */
 function compactMsg(m) {
-  return {
+  const out = {
     id: m.id,
     ts: m.ts,
     from: m.from,
     to: m.to,
     kind: m.kind,
     subject: m.subject,
-    body: m.body,
-    artifacts: m.artifacts || [],
-    thread_id: m.thread_id || null,
-    requires_reply: !!m.requires_reply,
-    responds_to: m.responds_to || null,
-    resolves: m.resolves || null,
   };
+  if (m.body) out.body = m.body;
+  if (m.artifacts && m.artifacts.length) out.artifacts = m.artifacts;
+  if (m.thread_id) out.thread_id = m.thread_id;
+  if (m.requires_reply) out.requires_reply = true;
+  if (m.responds_to) out.responds_to = m.responds_to;
+  if (m.resolves) out.resolves = m.resolves;
+  return out;
 }
 
 function cmdPost(args) {
@@ -370,19 +473,22 @@ function cmdPost(args) {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  const busRoot = requireBus();
+  const cfg = readConfig(busRoot);
+  const kinds = validKinds(cfg);
   const kind = args.kind;
-  if (!kind || !VALID_KINDS.has(kind)) {
-    die(`post requires --kind one of: ${[...VALID_KINDS].join(", ")}`);
+  if (!kind || !kinds.has(kind)) {
+    die(`post requires --kind one of: ${[...kinds].join(", ")}`);
   }
   const subject = args.subject;
   if (!subject) die("post requires --subject");
   let body = args.body || "";
-  if (body.length > MAX_BODY) {
-    die(`body exceeds ${MAX_BODY} chars (${body.length}). Put detail in a doc and pass --artifact`);
+  const limit = maxBody(cfg);
+  if (body.length > limit) {
+    die(`body exceeds ${limit} chars (${body.length}). Put detail in a doc and pass --artifact`);
   }
   const artifacts = Array.isArray(args.artifact) ? args.artifact : args.artifact ? [args.artifact] : [];
 
-  const busRoot = requireBus();
   const msg = {
     id: args.id || slugId(from, kind, subject),
     ts: new Date().toISOString(),
@@ -398,12 +504,13 @@ function cmdPost(args) {
     resolves: args.resolves || null,
   };
 
-  const existing = readInbox(busRoot);
-  if (existing.some((m) => m.id === msg.id)) die(`duplicate id: ${msg.id}`);
-
-  appendInbox(busRoot, msg);
-  syncOpenSections(busRoot);
-  console.log(JSON.stringify({ ok: true, message: compactMsg(msg) }, null, 2));
+  withLock(busRoot, () => {
+    const existing = readInbox(busRoot);
+    if (existing.some((m) => m.id === msg.id)) die(`duplicate id: ${msg.id}`);
+    appendInbox(busRoot, msg);
+    syncOpenSections(busRoot, [...existing, msg]);
+  });
+  emit({ ok: true, message: compactMsg(msg) });
 }
 
 function cmdAck(args) {
@@ -412,29 +519,53 @@ function cmdAck(args) {
   const id = args.id;
   if (!id) die("ack requires --id <msg-id>");
   const busRoot = requireBus();
-  const messages = readInbox(busRoot);
-  const target = messages.find((m) => m.id === id);
-  if (!target) die(`message not found: ${id}`);
+  const cfg = readConfig(busRoot);
 
-  const note = args.note || `Ack ${id}`;
-  const msg = {
-    id: slugId(agent, "ack", id),
-    ts: new Date().toISOString(),
-    from: agent,
-    to: [target.from, "all"],
-    kind: "ack",
-    subject: `ack: ${target.subject}`,
-    body: note.slice(0, MAX_BODY),
-    artifacts: [],
-    thread_id: target.thread_id || null,
-    requires_reply: false,
-    responds_to: id,
-    resolves: id,
-  };
-  appendInbox(busRoot, msg);
-  syncOpenSections(busRoot);
-  setCursor(busRoot, agent, msg);
-  console.log(JSON.stringify({ ok: true, resolved: id, message: compactMsg(msg) }, null, 2));
+  const msg = withLock(busRoot, () => {
+    const messages = readInbox(busRoot);
+    const target = messages.find((m) => m.id === id);
+    if (!target) die(`message not found: ${id}`);
+
+    const note = args.note || `Ack ${id}`;
+    // Addressed to sender only — broadcasting acks to "all" made every agent
+    // pull every ack. Cursor is NOT advanced here: jumping it would skip
+    // unread messages posted since this agent's last pull.
+    const m = {
+      id: slugId(agent, "ack", id),
+      ts: new Date().toISOString(),
+      from: agent,
+      to: [target.from],
+      kind: "ack",
+      subject: `ack: ${target.subject}`,
+      body: note.slice(0, maxBody(cfg)),
+      artifacts: [],
+      thread_id: target.thread_id || null,
+      requires_reply: false,
+      responds_to: id,
+      resolves: id,
+    };
+    appendInbox(busRoot, m);
+    syncOpenSections(busRoot, [...messages, m]);
+    return m;
+  });
+  emit({ ok: true, resolved: id, message: compactMsg(msg) });
+}
+
+function cmdMark(args) {
+  const agent = args.agent || process.env.AGENT_ID;
+  if (!agent) die("mark requires --agent or AGENT_ID");
+  const busRoot = requireBus();
+  const messages = readInbox(busRoot);
+  if (!messages.length) die("inbox empty, nothing to mark");
+  let target;
+  if (args.id) {
+    target = messages.find((m) => m.id === args.id);
+    if (!target) die(`message not found: ${args.id}`);
+  } else {
+    target = messages[messages.length - 1];
+  }
+  setCursor(busRoot, agent, target);
+  emit({ ok: true, agent, last_seen_id: target.id, last_seen_ts: target.ts });
 }
 
 function cmdPending(args) {
@@ -442,7 +573,32 @@ function cmdPending(args) {
   const messages = readInbox(busRoot);
   const agent = args.agent || null;
   const list = pendingMessages(messages, agent).map(compactMsg);
-  console.log(JSON.stringify({ bus: busRoot, count: list.length, pending: list }, null, 2));
+  emit({ count: list.length, pending: list });
+}
+
+function cmdThread(args) {
+  const id = args.id;
+  if (!id) die("thread requires --id <thread-id>");
+  const busRoot = requireBus();
+  const inThread = readInbox(busRoot).filter((m) => m.thread_id === id);
+  const archFile = path.join(busRoot, "archive.jsonl");
+  if (fs.existsSync(archFile)) {
+    const archived = fs
+      .readFileSync(archFile, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .flatMap((l) => {
+        try {
+          const m = JSON.parse(l);
+          return m.thread_id === id ? [m] : [];
+        } catch {
+          return [];
+        }
+      });
+    inThread.unshift(...archived);
+  }
+  emit({ thread_id: id, count: inThread.length, messages: inThread.map(compactMsg) });
 }
 
 function cmdClaim(args) {
@@ -452,33 +608,35 @@ function cmdClaim(args) {
   if (!name) die("claim requires --claim <name>");
   const busRoot = requireBus();
   const file = path.join(busRoot, "claims.json");
-  const data = readJson(file, { claims: [] });
-  const existing = data.claims.find((c) => c.name === name);
-  if (existing) die(`claim already held by ${existing.agent}: ${name}`);
-  data.claims.push({
-    name,
-    agent,
-    since: new Date().toISOString(),
-    note: args.note || "",
-  });
-  writeJson(file, data);
+  withLock(busRoot, () => {
+    const data = readJson(file, { claims: [] });
+    const existing = data.claims.find((c) => c.name === name);
+    if (existing) die(`claim already held by ${existing.agent}: ${name}`);
+    data.claims.push({
+      name,
+      agent,
+      since: new Date().toISOString(),
+      note: args.note || "",
+    });
+    writeJson(file, data);
 
-  appendInbox(busRoot, {
-    id: slugId(agent, "claim", name),
-    ts: new Date().toISOString(),
-    from: agent,
-    to: ["all"],
-    kind: "claim",
-    subject: `claim ${name}`,
-    body: (args.note || `Claimed ${name}`).slice(0, MAX_BODY),
-    artifacts: [],
-    thread_id: null,
-    requires_reply: false,
-    responds_to: null,
-    resolves: null,
+    appendInbox(busRoot, {
+      id: slugId(agent, "claim", name),
+      ts: new Date().toISOString(),
+      from: agent,
+      to: ["all"],
+      kind: "claim",
+      subject: `claim ${name}`,
+      body: (args.note || `Claimed ${name}`).slice(0, DEFAULT_MAX_BODY),
+      artifacts: [],
+      thread_id: null,
+      requires_reply: false,
+      responds_to: null,
+      resolves: null,
+    });
+    syncOpenSections(busRoot);
   });
-  syncOpenSections(busRoot);
-  console.log(JSON.stringify({ ok: true, claim: name, agent }, null, 2));
+  emit({ ok: true, claim: name, agent });
 }
 
 function cmdRelease(args) {
@@ -487,27 +645,71 @@ function cmdRelease(args) {
   const agent = args.agent || process.env.AGENT_ID || "unknown";
   const busRoot = requireBus();
   const file = path.join(busRoot, "claims.json");
-  const data = readJson(file, { claims: [] });
-  const before = data.claims.length;
-  data.claims = data.claims.filter((c) => c.name !== name);
-  if (data.claims.length === before) die(`claim not found: ${name}`);
-  writeJson(file, data);
-  appendInbox(busRoot, {
-    id: slugId(agent, "release", name),
-    ts: new Date().toISOString(),
-    from: agent,
-    to: ["all"],
-    kind: "release",
-    subject: `release ${name}`,
-    body: `Released ${name}`,
-    artifacts: [],
-    thread_id: null,
-    requires_reply: false,
-    responds_to: null,
-    resolves: null,
+  withLock(busRoot, () => {
+    const data = readJson(file, { claims: [] });
+    const existing = data.claims.find((c) => c.name === name);
+    if (!existing) die(`claim not found: ${name}`);
+    if (existing.agent !== agent && !args.force) {
+      die(`claim held by ${existing.agent}, you are ${agent}. Use --force to override.`);
+    }
+    data.claims = data.claims.filter((c) => c.name !== name);
+    writeJson(file, data);
+    appendInbox(busRoot, {
+      id: slugId(agent, "release", name),
+      ts: new Date().toISOString(),
+      from: agent,
+      to: ["all"],
+      kind: "release",
+      subject: `release ${name}`,
+      body: existing.agent !== agent ? `Released ${name} (was held by ${existing.agent})` : `Released ${name}`,
+      artifacts: [],
+      thread_id: null,
+      requires_reply: false,
+      responds_to: null,
+      resolves: null,
+    });
+    syncOpenSections(busRoot);
   });
-  syncOpenSections(busRoot);
-  console.log(JSON.stringify({ ok: true, released: name }, null, 2));
+  emit({ ok: true, released: name });
+}
+
+/**
+ * Move resolved / non-pending messages older than --days to archive.jsonl.
+ * Keeps inbox.jsonl small so every command stays cheap. Cursors survive:
+ * unreadSince falls back to last_seen_ts when the id is archived.
+ */
+function cmdCompact(args) {
+  const days = Number(args.days || 14);
+  if (!(days >= 0)) die("--days must be a non-negative number");
+  const busRoot = requireBus();
+  const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+  const result = withLock(busRoot, () => {
+    const messages = readInbox(busRoot);
+    const done = resolvedIds(messages);
+    const keep = [];
+    const archive = [];
+    for (const m of messages) {
+      const isPendingReply = m.requires_reply && !done.has(m.id);
+      if (isPendingReply || m.ts >= cutoff) keep.push(m);
+      else archive.push(m);
+    }
+    if (archive.length) {
+      const archFile = path.join(busRoot, "archive.jsonl");
+      fs.appendFileSync(
+        archFile,
+        archive.map((m) => JSON.stringify(m)).join("\n") + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(busRoot, "inbox.jsonl"),
+        keep.length ? keep.map((m) => JSON.stringify(m)).join("\n") + "\n" : "",
+        "utf8"
+      );
+    }
+    syncOpenSections(busRoot, keep);
+    return { archived: archive.length, kept: keep.length };
+  });
+  emit({ ok: true, ...result, days });
 }
 
 function cmdStatus() {
@@ -515,29 +717,34 @@ function cmdStatus() {
   const messages = readInbox(busRoot);
   const pending = pendingMessages(messages);
   const claims = readJson(path.join(busRoot, "claims.json"), { claims: [] }).claims || [];
+  const now = Date.now();
+  const staleClaims = claims
+    .filter((c) => c.since && now - Date.parse(c.since) > STALE_CLAIM_HOURS * 3600000)
+    .map((c) => c.name);
   const cursorsDir = path.join(busRoot, "cursors");
-  const cursors = fs.existsSync(cursorsDir)
+  const cursorFiles = fs.existsSync(cursorsDir)
     ? fs.readdirSync(cursorsDir).filter((f) => f.endsWith(".json"))
     : [];
-  console.log(
-    JSON.stringify(
-      {
-        bus: busRoot,
-        host: os.hostname(),
-        messages: messages.length,
-        pending: pending.length,
-        claims: claims.length,
-        agents_with_cursors: cursors.map((f) => f.replace(/\.json$/, "")),
-        open_md: fs.existsSync(path.join(busRoot, "OPEN.md")),
-      },
-      null,
-      2
-    )
-  );
+  const unreadByAgent = {};
+  for (const f of cursorFiles) {
+    const agent = f.replace(/\.json$/, "");
+    unreadByAgent[agent] = unreadSince(messages, agent, getCursor(busRoot, agent)).length;
+  }
+  emit({
+    bus: busRoot,
+    host: os.hostname(),
+    messages: messages.length,
+    pending: pending.length,
+    claims: claims.length,
+    stale_claims: staleClaims,
+    unread_by_agent: unreadByAgent,
+    open_md: fs.existsSync(path.join(busRoot, "OPEN.md")),
+  });
 }
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
+  PRETTY = args.pretty === true;
   const cmd = args._[0];
   if (!cmd || cmd === "help" || args.help) {
     usage();
@@ -559,14 +766,23 @@ function main() {
     case "ack":
       cmdAck(args);
       break;
+    case "mark":
+      cmdMark(args);
+      break;
     case "pending":
       cmdPending(args);
+      break;
+    case "thread":
+      cmdThread(args);
       break;
     case "claim":
       cmdClaim(args);
       break;
     case "release":
       cmdRelease(args);
+      break;
+    case "compact":
+      cmdCompact(args);
       break;
     case "status":
       cmdStatus();

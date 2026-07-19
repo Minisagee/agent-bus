@@ -43,6 +43,12 @@ A pending message `P` is closed when any later message has:
 - `resolves: "P.id"`, or
 - `kind: "ack"` and `responds_to: "P.id"`
 
+`ack` is addressed to the original sender only (not `all`) — keeps other agents' pulls clean. It does not advance your cursor.
+
+### Id generation
+
+`<from>-<kind>-<subject-slug>-<YYYYMMDDHHMMSS><4 random chars>` — collision-safe for same-second posts.
+
 ## OPEN.md markers
 
 CLI rewrites these blocks on `open` / `post` / `ack` / `claim` / `release`:
@@ -72,7 +78,15 @@ Human-edited sections (lane split, pointers, blockers) are left alone.
 }
 ```
 
-`pull` returns messages after `last_seen_id` addressed to the agent or `all`, then advances the cursor (unless `--no-mark`).
+`pull` returns messages after `last_seen_id` addressed to the agent or `all` (own messages excluded), then advances the cursor (unless `--no-mark`). If `last_seen_id` is no longer in the inbox (compacted), `last_seen_ts` is used — full history is never replayed. `mark --agent <id> [--id <msg-id>]` advances the cursor explicitly (two-phase pull for crash safety).
+
+## Compaction & archive
+
+`compact --days N` (default 14) moves messages older than N days to `archive.jsonl`, except open `requires_reply`. `thread --id <t>` reads both files. Corrupt JSONL lines (merge conflicts) are skipped with a warning, not fatal; `--strict` on read paths restores old behavior.
+
+## Concurrency
+
+Mutating commands (`post`, `ack`, `claim`, `release`, `compact`) take a cross-process lock (`.lock/` dir, atomic mkdir; stale after 30s). `claims.json` races and OPEN.md clobbering are eliminated. `.lock/` is gitignored by `init`.
 
 ## Discovery order
 

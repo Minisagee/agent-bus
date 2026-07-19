@@ -53,6 +53,26 @@ node scripts/agent-bus.mjs post \
 ## Status check (founder / orchestrator)
 
 ```bash
-node scripts/agent-bus.mjs status
+node scripts/agent-bus.mjs status      # includes per-agent unread + stale claims
 node scripts/agent-bus.mjs pending
+```
+
+## Crash-safe pull (long task, context may die)
+
+```bash
+node scripts/agent-bus.mjs pull --agent codex --no-mark
+# ... process messages ...
+node scripts/agent-bus.mjs mark --agent codex
+```
+
+## Topic history
+
+```bash
+node scripts/agent-bus.mjs thread --id phase-a-billing   # inbox + archive
+```
+
+## Housekeeping (weekly / when inbox feels big)
+
+```bash
+node scripts/agent-bus.mjs compact --days 14   # archive old resolved messages
 ```

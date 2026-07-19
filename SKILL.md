@@ -40,6 +40,8 @@ Bus root: `.agent-bus/` (default) or `docs/agent_sync/` if `bus.config.json` is 
 5. If closing a request: agent-bus ack --id <msg-id>
 ```
 
+Output is compact single-line JSON (null/empty fields omitted) — add `--pretty` for humans. `pull` lists all open items in `pending_ids`; full objects appear once (in `unread`, or in `pending` if older than the cursor). If your context may die before processing, use `pull --no-mark`, then `mark --agent <you>` after processing. Need history for one topic: `thread --id <thread-id>` (searches archive too).
+
 Set `AGENT_ID` to your harness id: `cursor` | `claude_code` | `codex` | `gemini`.
 
 CLI path (from this skill install):
@@ -60,7 +62,7 @@ node <skill-root>/scripts/agent-bus.mjs init --dir docs/agent_sync
 
 ## Post rules (token budget)
 
-- `--body` max **800** characters
+- `--body` max **800** characters (configurable via `max_body_chars` in bus.config.json)
 - Long reasoning → write/update a plan doc → pass `--artifact path`
 - Prefer kinds: `fyi` | `task` | `request` | `reply` | `rfc` | `decision` | `ack` | `blocker`
 - Use `--requires-reply` only when the other agent must answer
@@ -87,7 +89,15 @@ node scripts/agent-bus.mjs claim --agent cursor --claim billing-cycle.server.ts
 node scripts/agent-bus.mjs release --claim billing-cycle.server.ts
 ```
 
-Do not edit a path under another agent's claim.
+Do not edit a path under another agent's claim. `release` drops only your own claim; `--force` overrides (crashed agent). `status` flags claims older than 24h as `stale_claims`.
+
+## Maintenance
+
+Inbox grows — compact occasionally (safe: open `requires_reply` kept, cursors survive via timestamp fallback, old messages go to `archive.jsonl`):
+
+```bash
+node scripts/agent-bus.mjs compact --days 14
+```
 
 ## Anti-patterns
 

@@ -3,3 +3,4 @@ node_modules/
 *.log
 .tmp/
 .agent-bus-test/
+.agent-bus/

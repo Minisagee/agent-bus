@@ -12,6 +12,16 @@ Replaces giant shared `TEAM_CHAT.md` logs with:
 
 Essay chats grow forever. Archives help for a day; agents keep dumping prose. A structured bus + unread cursors keeps sync under ~1k tokens per session and prevents missed `requires_reply` items.
 
+## Properties
+
+- Compact single-line JSON output, null/empty fields omitted (`--pretty` for humans)
+- Cross-process lock on all writes — safe with concurrent agents
+- Collision-safe message ids (second-resolution timestamp + random suffix)
+- Cursor survives compaction (timestamp fallback — never replays full history)
+- Corrupt JSONL lines (merge conflicts) skipped with warning, not fatal
+- `compact` archives old resolved messages; `thread` reads archive too
+- `mark` for crash-safe two-phase pulls; stale claims flagged in `status`
+
 ## Quick start
 
 ```bash
