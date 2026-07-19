@@ -2,7 +2,7 @@
 
 Token-cheap **multi-agent coordination skill** for Cursor, Claude Code, Codex, Gemini, and similar harnesses.
 
-Replaces giant shared `TEAM_CHAT.md` logs with:
+Replaces giant shared logs with:
 
 1. **OPEN.md** — hot state (lanes, claims, pending)
 2. **inbox.jsonl** — append-only short messages
@@ -11,6 +11,7 @@ Replaces giant shared `TEAM_CHAT.md` logs with:
 ## Why
 
 Essay chats grow forever. Archives help for a day; agents keep dumping prose. A structured bus + unread cursors keeps sync under ~1k tokens per session and prevents missed `requires_reply` items.
+So all the agents can communicate about the same project fast and cooperate.
 
 ## Properties
 
