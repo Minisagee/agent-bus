@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "agent-bus",
+  "max_body_chars": 800,
+  "agents": ["cursor", "claude_code", "codex", "gemini", "founder"],
+  "kinds": [
+    "fyi",
+    "task",
+    "request",
+    "reply",
+    "rfc",
+    "decision",
+    "ack",
+    "blocker",
+    "claim",
+    "release"
+  ],
+  "created_at": null,
+  "notes": "Bus directory is the source of truth for multi-agent handoffs. Do not write essay logs."
+}
