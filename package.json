@@ -1,7 +1,7 @@
 {
   "name": "agent-bus",
-  "version": "2.1.0",
-  "description": "agents-bus v2.1 — sync/me, nack, idempotent_key, workboard",
+  "version": "2.1.1",
+  "description": "agents-bus v2.1.1 — sync/me, nack, idempotent_key, workboard, MCP, HTML viewer",
   "type": "module",
   "bin": {
     "agent-bus": "./scripts/agent-bus.mjs"
@@ -35,6 +35,7 @@
     "multi-agent",
     "agents-bus",
     "workboard",
+    "mcp",
     "cursor",
     "claude-code",
     "codex",

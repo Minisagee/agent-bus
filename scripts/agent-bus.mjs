@@ -19,15 +19,20 @@ import {
   ensureWorkboard,
   extractTaskId,
   listTasks,
+  loadRelations,
+  loadTasksLatest,
   materializeLatest,
   runWbCommand,
   setStatus as wbSetStatus,
+  STATUSES,
   wbUsage,
+  workboardDir,
 } from "./workboard.mjs";
+import { buildViewerHtml } from "./viewer-html.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, "..");
-const BUS_SEMVER = "2.1.0";
+const BUS_SEMVER = "2.1.1";
 const BUS_SCHEMA = 2;
 const DEFAULT_MAX_BODY = 800;
 const MAX_IDEMPOTENT_KEY = 128;
@@ -79,7 +84,10 @@ Commands:
   release --claim <name> [--force]    Release own claim (--force for others')
   compact [--days 14]                 Archive old resolved messages to archive.jsonl
   status [--agent <id>]               Bus + workboard health (+ per-agent filter)
+  view [--write] [--inbox-limit N]    Regenerate read-only board HTML (file:// ok)
   wb <cmd> ...                        Workboard (TASK ids, status, evidence, relations)
+
+MCP (optional): node scripts/mcp-server.mjs  — see README
 
 Crash-safe session: sync --no-mark → work → mark   (see SKILL.md)
 Idempotency keys search active inbox.jsonl only (not archive after compact).
@@ -502,7 +510,7 @@ function cmdInit(args) {
   }
   cfg.notes =
     cfg.notes ||
-    "agents-bus v2.1: sync/me + nack + idempotent_key + workboard. No essay logs.";
+    "agents-bus v2.1.1: sync/me + nack + idempotent_key + workboard + view + MCP. No essay logs.";
   writeJson(path.join(busRoot, "bus.config.json"), cfg);
 
   console.log(`Initialized agents-bus v${BUS_SEMVER} at ${busRoot}`);
@@ -1075,6 +1083,75 @@ function cmdStatus(args = {}) {
   emit(out);
 }
 
+function cmdView(args) {
+  const busRoot = requireBus();
+  ensureWorkboard(busRoot);
+  materializeLatest(busRoot);
+  const root = workboardDir(busRoot);
+  const limit = Number(args["inbox-limit"] || args.limit || 80);
+  const tasks = [...loadTasksLatest(busRoot).values()];
+  const open_count = tasks.filter(
+    (t) => t.status !== "done" && t.status !== "cancelled"
+  ).length;
+
+  function readLines(file, max) {
+    if (!fs.existsSync(file)) return [];
+    const rows = fs
+      .readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    return max ? rows.slice(-max) : rows;
+  }
+
+  const activity = readLines(path.join(root, "activity.jsonl"), 400);
+  const relations = loadRelations(busRoot);
+  const messages = readInbox(busRoot)
+    .filter((m) => m.task_id)
+    .slice(-limit);
+
+  const data = {
+    generated_at: new Date().toISOString(),
+    cli_version: BUS_SEMVER,
+    bus: busRoot,
+    project_name: path.basename(path.dirname(busRoot)) || "bus",
+    statuses: STATUSES,
+    open_count,
+    total: tasks.length,
+    tasks,
+    activity,
+    relations,
+    messages: messages.map(compactMsg),
+    by_status: Object.fromEntries(
+      STATUSES.map((s) => [s, tasks.filter((t) => t.status === s).length])
+    ),
+  };
+
+  const dataPath = path.join(root, "viewer-data.json");
+  const htmlPath = path.join(root, "viewer.html");
+  writeJson(dataPath, data);
+  fs.writeFileSync(htmlPath, buildViewerHtml(data), "utf8");
+
+  // always write (flag --write is default intent for this command)
+  emit({
+    ok: true,
+    agents_bus: BUS_SEMVER,
+    viewer_html: htmlPath,
+    viewer_data: dataPath,
+    open_count,
+    total: tasks.length,
+    hint: "Open viewer_html in a browser (file://). Read-only — not SoR.",
+  });
+}
+
 /** Rebuild argv flags for wb after `wb` subcommand. */
 function passthroughFlags(args) {
   const out = [];
@@ -1144,6 +1221,9 @@ function main() {
       break;
     case "status":
       cmdStatus(args);
+      break;
+    case "view":
+      cmdView(args);
       break;
     case "wb":
     case "workboard": {

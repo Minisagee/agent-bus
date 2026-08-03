@@ -57,7 +57,7 @@ assert(r.status === 0, "init: " + r.stderr);
 // Override bus config with matching semver
 const cfgPath = path.join(bus, "bus.config.json");
 const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-cfg.semver = "2.1.0";
+cfg.semver = "2.1.1";
 cfg.version = 2;
 fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
 
@@ -209,8 +209,43 @@ try {
 } catch {
   syncOut = parseLastJson(r.stdout);
 }
-assert(syncOut.cli_version === "2.1.0", "cli_version");
+assert(syncOut.cli_version === "2.1.1", "cli_version");
 assert(Array.isArray(syncOut.protocol), "protocol array");
 assert(syncOut.open_excerpt !== undefined, "open_excerpt");
 
-console.log("OK agents-bus v2.1 tests passed at", tmp);
+// view generates HTML + data (v2.1.1)
+r = run(["view"], env);
+assert(r.status === 0, "view: " + r.stderr);
+const vw = parseLastJson(r.stdout);
+assert(vw.ok === true && vw.viewer_html, "viewer_html path");
+assert(fs.existsSync(vw.viewer_html), "viewer.html exists");
+assert(fs.existsSync(vw.viewer_data), "viewer-data.json exists");
+const html = fs.readFileSync(vw.viewer_html, "utf8");
+assert(html.includes("agents-bus"), "html branding");
+assert(html.includes(taskId), "html embeds task id");
+
+// MCP initialize framing (stdio one-shot)
+const mcp = path.join(__dirname, "mcp-server.mjs");
+const mcpBody = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2024-11-05",
+    capabilities: {},
+    clientInfo: { name: "test", version: "0" },
+  },
+});
+const mcpFrame = `Content-Length: ${Buffer.byteLength(mcpBody)}\r\n\r\n${mcpBody}`;
+const mcpR = spawnSync(process.execPath, [mcp], {
+  encoding: "utf8",
+  input: mcpFrame,
+  env: { ...process.env, ...env },
+  timeout: 8000,
+});
+assert(
+  /agents-bus|protocolVersion|serverInfo/i.test(mcpR.stdout + mcpR.stderr),
+  "mcp init response: " + (mcpR.stdout || mcpR.stderr).slice(0, 200)
+);
+
+console.log("OK agents-bus v2.1.1 tests passed at", tmp);

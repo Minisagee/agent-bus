@@ -1,12 +1,12 @@
 ---
 name: agent-bus
 description: >-
-  agents-bus v2.1: multi-agent coordination (OPEN.md + inbox + claims + workboard)
-  with sync/me session starter, nack, and idempotent posts. Use when collaborating
-  across Cursor/Claude/Codex/Gemini, session start, handoffs, TASK-*, or inbox.
+  agents-bus v2.1.1: multi-agent coordination (OPEN.md + inbox + claims + workboard)
+  with sync/me, nack, idempotent posts, HTML view, optional MCP. Use for
+  Cursor/Claude/Codex/Gemini collab, session start, handoffs, TASK-*, inbox.
 ---
 
-# agents-bus v2.1
+# agents-bus v2.1.1
 
 Token-cheap multi-agent **bus + workboard**. Stop essay posts in shared markdown logs.
 
@@ -29,6 +29,7 @@ Set `AGENT_ID` to `cursor` | `claude_code` | `codex` | `gemini` | `founder`.
 ```bash
 node <skill-root>/scripts/agent-bus.mjs sync --agent $AGENT_ID
 node <skill-root>/scripts/agent-bus.mjs wb list --open
+node <skill-root>/scripts/agent-bus.mjs view   # founder HTML board
 ```
 
 ## Model (5 layers)
@@ -52,19 +53,21 @@ wb comment TASK-x "≤400 chars"
 
 `live_proof`/`done` need evidence on requires_live_proof projects.
 
+## Viewer + MCP (2.1.1)
+
+- **`view`** — writes `workboard/viewer.html` (+ `viewer-data.json`). Open file://. Read-only; regenerate after changes.
+- **MCP** — `node scripts/mcp-server.mjs` (stdio). Install also lands under `~/.cursor/mcp-servers/agent-bus`. Point `mcp.json` there; set `AGENT_BUS_DIR` to your bus root if cwd walk fails.
+
 ## Post / ack / nack
 
 ```bash
-# handoff
 post --from cursor --to claude_code --kind request --requires-reply \
   --task-id TASK-ops-meta-1 --subject "…" --body "…"
 
-# close message (not TASK)
 ack --agent me --id <msg-id>
 nack --agent me --id <msg-id> --note "blocked: no OPS_SECRET"
 # optional: --task-status blocked (explicit only)
 
-# retries (MCP/scripts)
 post … --idempotent-key "run-42-step-1"
 # same key+payload → duplicate:true; same key+diff payload → CONFLICT
 # window = active inbox only (not archive after compact)
@@ -72,7 +75,7 @@ post … --idempotent-key "run-42-step-1"
 
 ## Other commands
 
-`mark` · `thread` · `compact` · `claim`/`release` · `status --agent` · `pull` (legacy)
+`mark` · `thread` · `compact` · `claim`/`release` · `status --agent` · `pull` (legacy) · `view`
 
 ## Anti-patterns
 
@@ -80,9 +83,10 @@ post … --idempotent-key "run-42-step-1"
 - Suite green → done without evidence  
 - Silent drop of requires_reply (use ack **or** nack)  
 - Assume idempotent_key works after compact  
+- Treat viewer/MCP as second SoR  
 - Secrets in bus  
 
 ## Detail
 
-- [reference.md](reference.md) · [examples.md](examples.md) · [CURRENT_STATE.md](CURRENT_STATE.md)
+- [reference.md](reference.md) · [examples.md](examples.md) · [CURRENT_STATE.md](CURRENT_STATE.md) · [README.md](README.md)
 - Adapters under `adapters/`
