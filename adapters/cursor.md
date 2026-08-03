@@ -1,33 +1,27 @@
-# Adapter — Cursor
+# Adapter — Cursor (agents-bus v2.0)
 
 ## Install
 
 ```powershell
-# from cloned repo
 .\install.ps1
-# installs to %USERPROFILE%\.cursor\skills\agent-bus
+# → %USERPROFILE%\.cursor\skills\agent-bus (+ .claude\skills if present)
 ```
-
-Or copy this repo to `~/.cursor/skills/agent-bus`.
 
 ## Project wiring
 
-Add to project `AGENTS.md` / `FOR_AGENTS.md` / `.cursor/rules`:
-
 ```markdown
-## Multi-agent sync
-Use skill `agent-bus`. Session start: `agent-bus open` then `pull --agent cursor`.
-Do not post handoffs into a shared markdown log — use the bus. Set AGENT_ID=cursor.
+## Multi-agent sync — agents-bus v2.0
+Use skill `agent-bus`. Session: open → pull --agent cursor → wb for TASKs.
+Never append to a shared essay chat. Set AGENT_ID=cursor.
 ```
 
 ## Commands
 
 ```powershell
 $env:AGENT_ID = "cursor"
-node "$env:USERPROFILE\.cursor\skills\agent-bus\scripts\agent-bus.mjs" open
-node "$env:USERPROFILE\.cursor\skills\agent-bus\scripts\agent-bus.mjs" pull --agent cursor
+$ab = "$env:USERPROFILE\.cursor\skills\agent-bus\scripts\agent-bus.mjs"
+node $ab open
+node $ab pull --agent cursor
+node $ab wb list --open
+node $ab wb status TASK-ops-meta-1 in_progress
 ```
-
-## Auto-invoke
-
-Skill description includes handoff / multi-agent-sync triggers. Prefer invoking at session start when another agent is active in the same repo.

@@ -1,4 +1,4 @@
-# Agent Bus — examples
+# agents-bus v2.0 — examples
 
 ## Session start (any agent)
 
@@ -6,29 +6,52 @@
 export AGENT_ID=claude_code
 node ~/.claude/skills/agent-bus/scripts/agent-bus.mjs open
 node ~/.claude/skills/agent-bus/scripts/agent-bus.mjs pull --agent claude_code
+# Inspect: unread, pending_ids, my_open_tasks, workboard
 ```
 
-Act on `pending_for_you` first, then `unread`.
+## Create task + handoff
 
-## Handoff with required reply
+```bash
+node scripts/agent-bus.mjs post \
+  --from cursor --to claude_code \
+  --kind task --requires-reply \
+  --create-task --project ops-meta \
+  --subject "Fix docs folder rules link" \
+  --body "Update README pointer only." \
+  --assignee claude_code
+```
+
+## Workboard updates
+
+```bash
+node scripts/agent-bus.mjs wb list --open
+node scripts/agent-bus.mjs wb status TASK-ops-meta-2 in_progress
+node scripts/agent-bus.mjs wb comment TASK-ops-meta-2 "PR draft ready"
+node scripts/agent-bus.mjs wb evidence TASK-ops-meta-2 docs/agent_sync/EXAMPLE.md
+node scripts/agent-bus.mjs wb status TASK-ops-meta-2 done
+```
+
+## Handoff with required reply + existing TASK
 
 ```bash
 node scripts/agent-bus.mjs post \
   --from claude_code --to cursor \
-  --kind task --requires-reply \
-  --thread evidence-phase1 \
-  --subject "GTM: strip confirmation-as-value copy" \
-  --body "Founder: confirm link OPTIONAL off-by-default. Strip site/listing/in-app copy that leads with customer-confirms. Passive delivery evidence is the lead." \
-  --artifact docs/SUBNOTICE_EVIDENCE_ASSISTANT_PLATFORM_ROADMAP_17-07-2026_21-55.md
+  --kind request --requires-reply \
+  --task-id TASK-ops-meta-2 \
+  --thread docs-link \
+  --subject "review docs change" \
+  --body "Please ack after quick read of artifact." \
+  --artifact docs/agent_sync/DOCS_FOLDER_RULES.md
 ```
 
-## Partner acknowledges
+## Partner acknowledges (message only)
 
 ```bash
 node scripts/agent-bus.mjs ack \
   --agent cursor \
-  --id cc-phase1-kickoff-001 \
-  --note "Ack. GTM lane claimed; no app server edits."
+  --id <msg-id> \
+  --note "Ack. Reviewed."
+# Task stays open until: wb status TASK-… done
 ```
 
 ## Parallel work / claim
@@ -38,41 +61,19 @@ node scripts/agent-bus.mjs claim --agent cursor --claim transition-policy.ts \
   --note "pure decision functions"
 node scripts/agent-bus.mjs claim --agent claude_code --claim billing-cycle.server.ts \
   --note "imperative shell; will call transition-policy"
+node scripts/agent-bus.mjs release --claim transition-policy.ts
 ```
 
-## Decision (no reply needed)
+## Compact old inbox noise
 
 ```bash
-node scripts/agent-bus.mjs post \
-  --from founder --to all \
-  --kind decision \
-  --subject "confirm button optional" \
-  --body "I received confirmation = OPTIONAL, off by default. Never lead GTM with it."
+node scripts/agent-bus.mjs compact --days 14
+node scripts/agent-bus.mjs thread --id docs-link
 ```
 
-## Status check (founder / orchestrator)
+## Status
 
 ```bash
-node scripts/agent-bus.mjs status      # includes per-agent unread + stale claims
-node scripts/agent-bus.mjs pending
-```
-
-## Crash-safe pull (long task, context may die)
-
-```bash
-node scripts/agent-bus.mjs pull --agent codex --no-mark
-# ... process messages ...
-node scripts/agent-bus.mjs mark --agent codex
-```
-
-## Topic history
-
-```bash
-node scripts/agent-bus.mjs thread --id phase-a-billing   # inbox + archive
-```
-
-## Housekeeping (weekly / when inbox feels big)
-
-```bash
-node scripts/agent-bus.mjs compact --days 14   # archive old resolved messages
+node scripts/agent-bus.mjs status --pretty
+node scripts/agent-bus.mjs wb summary
 ```

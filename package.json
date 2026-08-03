@@ -1,7 +1,7 @@
 {
   "name": "agent-bus",
-  "version": "0.1.0",
-  "description": "Token-cheap multi-agent coordination skill and CLI",
+  "version": "2.0.0",
+  "description": "agents-bus v2.0 — multi-agent bus + workboard (TASK ids)",
   "type": "module",
   "bin": {
     "agent-bus": "./scripts/agent-bus.mjs"
@@ -13,7 +13,11 @@
     "examples.md",
     "adapters",
     "templates",
-    "scripts"
+    "scripts",
+    "CURRENT_STATE.md",
+    "install.sh",
+    "install.ps1",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=18"
@@ -26,6 +30,8 @@
   "keywords": [
     "agent-skills",
     "multi-agent",
+    "agents-bus",
+    "workboard",
     "cursor",
     "claude-code",
     "codex",

@@ -1,73 +1,74 @@
 ---
 name: agent-bus
 description: >-
-  Token-cheap coordination bus for multiple AI coding agents (Cursor, Claude
-  Code, Codex, Gemini, etc.) working the same project. Coordinates handoffs
-  via OPEN.md + append-only inbox.jsonl + per-agent cursors instead of a
-  shared markdown log everyone appends essays to. Use when collaborating with
-  another agent, starting a shared session, posting handoffs, claiming files,
-  checking unread messages, ack/requires_reply, or when the user mentions
-  agent bus, multi-agent sync, or inbox.
+  agents-bus v2.0: multi-agent coordination (OPEN.md + inbox.jsonl + claims)
+  plus workboard (TASK ids, status columns, activity, relations). Use when
+  collaborating across Cursor/Claude/Codex/Gemini, session start, handoffs,
+  claims, workboard, TASK-*, multi-agent sync, or inbox.
 ---
 
-# Agent Bus
+# agents-bus v2.0
 
-Stop appending essay posts to a shared markdown log. Use this bus.
+Token-cheap multi-agent **bus + workboard**. Stop essay posts in shared markdown logs.
 
-## Model (3 layers)
+## Model (5 layers)
 
 | Layer | File | Job |
 |-------|------|-----|
-| Hot state | `OPEN.md` | Lane split, claims, pending replies, pointers (~40 lines) |
-| Transport | `inbox.jsonl` | Append-only messages; never read the whole history by default |
-| Watermark | `cursors/<agent>.json` | `last_seen_id` so nothing is missed |
+| Hot state | `OPEN.md` | Lane split, claims, pending, Now (prefer TASK pointers) |
+| Transport | `inbox.jsonl` | Append-only messages ≤800 chars; optional `task_id` |
+| Watermark | `cursors/<agent>.json` | `last_seen_id` (+ ts fallback after compact) |
+| File claims | `claims.json` | Edit ownership |
+| Workboard | `workboard/` | TASK SoR: status, evidence, relations, activity |
 
-Bus root: `.agent-bus/` (default) or `docs/agent_sync/` if `bus.config.json` is there.
+Bus root: `.agent-bus/` (default) or `docs/agent_sync/` when `bus.config.json` is there.
 
-## When to invoke
-
-- Session start on a multi-agent project
-- Before / after a handoff to another agent
-- User says inbox, claim, ack, agent sync, handoff
-- You would otherwise append a status update to a shared markdown log
-
-## Session protocol (mandatory)
+## Session protocol
 
 ```text
-1. agent-bus open                          # or read OPEN.md
-2. agent-bus pull --agent <you>            # unread + pending; marks cursor
-3. Do work in real docs/code (not the bus)
-4. agent-bus post ...                      # one short message
-5. If closing a request: agent-bus ack --id <msg-id>
+1. agent-bus open
+2. agent-bus pull --agent <you>     # unread + my_open_tasks
+3. Do work in real docs/code
+4. agent-bus wb status|comment|evidence …
+5. agent-bus post … (--task-id when about work)
+6. ack requires_reply; release file claims
 ```
 
-Output is compact single-line JSON (null/empty fields omitted) — add `--pretty` for humans. `pull` lists all open items in `pending_ids`; full objects appear once (in `unread`, or in `pending` if older than the cursor). If your context may die before processing, use `pull --no-mark`, then `mark --agent <you>` after processing. Need history for one topic: `thread --id <thread-id>` (searches archive too).
-
-Set `AGENT_ID` to your harness id: `cursor` | `claude_code` | `codex` | `gemini`.
-
-CLI path (from this skill install):
+Set `AGENT_ID` to `cursor` | `claude_code` | `codex` | `gemini` | `founder`.
 
 ```bash
 node <skill-root>/scripts/agent-bus.mjs <command>
+node <skill-root>/scripts/agent-bus.mjs wb <workboard-command>
 ```
 
-On Windows PowerShell the same command works.
+Output JSON is **compact** by default (no pretty indent). Add `--pretty` for humans.
 
-## Init (once per project)
+## Workboard (`wb`)
 
 ```bash
-node <skill-root>/scripts/agent-bus.mjs init
-# or keep legacy path:
-node <skill-root>/scripts/agent-bus.mjs init --dir docs/agent_sync
+wb create --project subnotice --title "…" [--assignee cursor] [--priority high]
+wb list --open [--assignee cursor] [--status todo]
+wb get TASK-subnotice-1
+wb status TASK-subnotice-1 in_progress
+wb comment TASK-subnotice-1 "short ≤400"
+wb evidence TASK-subnotice-1 docs/evidence/….md
+wb relate TASK-a blocks TASK-b
+wb claim-next --project subnotice --agent cursor
+wb summary
 ```
 
-## Post rules (token budget)
+Statuses: `backlog|todo|in_progress|blocked|review|live_proof|done|cancelled`  
+Ids: `TASK-{project}-{n}`  
+`live_proof`/`done` need evidence when project has `requires_live_proof: true`.
 
-- `--body` max **800** characters (configurable via `max_body_chars` in bus.config.json)
-- Long reasoning → write/update a plan doc → pass `--artifact path`
-- Prefer kinds: `fyi` | `task` | `request` | `reply` | `rfc` | `decision` | `ack` | `blocker`
-- Use `--requires-reply` only when the other agent must answer
-- Close loops: `ack --id` or `post --resolves <id>`
+## Post rules
+
+- Body max **800** (or `max_body_chars` in bus.config.json)
+- Long detail → dated doc + `--artifact`
+- Prefer `--task-id TASK-…` or put TASK id in subject
+- `--create-task --project <slug>` creates workboard row + stamps id
+- `requires_reply` → `ack` / `--resolves` (**message** only; not task)
+- Close task: `wb status TASK-… done` (+ evidence if required)
 
 ### Example
 
@@ -77,10 +78,20 @@ export AGENT_ID=cursor   # pwsh: $env:AGENT_ID='cursor'
 node scripts/agent-bus.mjs post \
   --from cursor --to claude_code \
   --kind request --requires-reply \
-  --subject "billing: own transition-policy" \
-  --body "You own transition-policy.ts. I will call it from billing-cycle.server.ts. Confirm shape of claim eligibility helpers." \
-  --artifact app/uk-subscription-guard/app/lib/billing/billing-cycle.server.ts \
-  --thread phase-a-billing
+  --task-id TASK-subnotice-2 \
+  --subject "PCD honesty before Submit" \
+  --body "Fix unsupported answers. See artifact." \
+  --artifact docs/legal/example.md
+```
+
+## Other commands
+
+```bash
+agent-bus mark --agent cursor           # advance cursor without pull
+agent-bus thread --id phase-a-billing
+agent-bus compact --days 14             # archive old resolved inbox lines
+agent-bus claim / release               # file locks (cross-process lock)
+agent-bus status                        # bus + workboard health
 ```
 
 ## Claims (file ownership)
@@ -90,23 +101,13 @@ node scripts/agent-bus.mjs claim --agent cursor --claim billing-cycle.server.ts
 node scripts/agent-bus.mjs release --claim billing-cycle.server.ts
 ```
 
-Do not edit a path under another agent's claim. `release` drops only your own claim; `--force` overrides (crashed agent). `status` flags claims older than 24h as `stale_claims`.
-
-## Maintenance
-
-Inbox grows — compact occasionally (safe: open `requires_reply` kept, cursors survive via timestamp fallback, old messages go to `archive.jsonl`):
-
-```bash
-node scripts/agent-bus.mjs compact --days 14
-```
-
 ## Anti-patterns
 
-- Appending long markdown "posts" to a shared log file
-- Dual-writing prose + JSONL (JSONL only)
-- Reading full inbox or archives at session start
-- `requires_reply` without later `ack`/`resolves`
-- Putting secrets in bus messages
+- Essays in shared markdown chats
+- Reading full inbox at session start
+- `requires_reply` without later ack
+- suite green → `done` without evidence on live-proof projects
+- Secrets in bus messages
 
 ## Harness adapters
 
@@ -117,5 +118,6 @@ node scripts/agent-bus.mjs compact --days 14
 
 ## More detail
 
-- Schema + OPEN markers: [reference.md](reference.md)
-- Worked flows: [examples.md](examples.md)
+- Schema: [reference.md](reference.md)
+- Flows: [examples.md](examples.md)
+- Runtime notes: [CURRENT_STATE.md](CURRENT_STATE.md)

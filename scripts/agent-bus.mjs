@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * agent-bus — token-cheap multi-agent coordination CLI.
+ * agents-bus v2.0 — multi-agent coordination + workboard.
  * Zero dependencies. Works on Windows / macOS / Linux (Node 18+).
  *
  * Usage:
  *   node scripts/agent-bus.mjs <command> [options]
+ *   node scripts/agent-bus.mjs wb <workboard-cmd> ...
  *   Or: agent-bus <command> after npm link / PATH install
  */
 
@@ -12,9 +13,20 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
+import {
+  boardSummary,
+  createTask,
+  ensureWorkboard,
+  extractTaskId,
+  listTasks,
+  materializeLatest,
+  runWbCommand,
+  wbUsage,
+} from "./workboard.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, "..");
+const BUS_SEMVER = "2.0.0";
 const DEFAULT_MAX_BODY = 800;
 const DEFAULT_KINDS = [
   "fyi",
@@ -42,15 +54,15 @@ function warn(msg) {
 }
 
 function usage() {
-  console.log(`agent-bus — multi-agent coordination bus
+  console.log(`agents-bus v${BUS_SEMVER} — multi-agent bus + workboard
 
 Commands:
-  init [--dir .agent-bus] [--force]   Scaffold bus in current project
-  open                                Print OPEN.md + pending replies
-  pull --agent <id> [--no-mark]       Unread messages for agent (default: mark seen)
+  init [--dir .agent-bus] [--force]   Scaffold bus + workboard in current project
+  open                                Print OPEN.md + pending + workboard summary
+  pull --agent <id> [--no-mark]       Unread + my_open_tasks (default: mark seen)
   post --from <id> --to <id[,id]> --kind <k> --subject <s> [--body <b>]
        [--thread <id>] [--requires-reply] [--responds-to <id>] [--resolves <id>]
-       [--artifact <path>]...
+       [--task-id TASK-…] [--create-task --project <slug>] [--artifact <path>]...
   ack --agent <id> --id <msg-id> [--note <text>]
   mark --agent <id> [--id <msg-id>]   Advance cursor (to latest, or to given id)
   pending [--agent <id>]              Open requires_reply messages
@@ -58,7 +70,8 @@ Commands:
   claim --agent <id> --claim <name> [--note <text>]
   release --claim <name> [--force]    Release own claim (--force for others')
   compact [--days 14]                 Archive old resolved messages to archive.jsonl
-  status                              Bus health + per-agent unread counts
+  status                              Bus + workboard health
+  wb <cmd> ...                        Workboard (TASK ids, status, evidence, relations)
 
 Output is compact JSON by default; add --pretty for indented.
 
@@ -68,6 +81,7 @@ Env:
 
 Find bus: walk parents for .agent-bus/bus.config.json or docs/agent_sync/bus.config.json
 `);
+  console.log("\n" + wbUsage());
 }
 
 function parseArgs(argv) {
@@ -392,13 +406,26 @@ function cmdInit(args) {
     fs.writeFileSync(giPath, ".lock/\n", "utf8");
   }
 
+  ensureWorkboard(busRoot);
+  materializeLatest(busRoot);
+
   const cfg = readConfig(busRoot);
+  cfg.version = 2;
+  cfg.semver = BUS_SEMVER;
+  cfg.name = cfg.name || "agents-bus";
   cfg.created_at = cfg.created_at || new Date().toISOString();
+  cfg.updated_at = new Date().toISOString();
   cfg.project_root_hint = path.relative(busRoot, process.cwd()) || ".";
+  cfg.workboard = cfg.workboard || { enabled: true, dir: "workboard" };
+  cfg.notes =
+    cfg.notes ||
+    "agents-bus v2.0: OPEN + inbox + claims + workboard (TASK ids). No essay logs.";
   writeJson(path.join(busRoot, "bus.config.json"), cfg);
 
-  console.log(`Initialized agent bus at ${busRoot}`);
-  console.log(`Next: set AGENT_ID, then: node ${path.relative(process.cwd(), path.join(SKILL_ROOT, "scripts", "agent-bus.mjs"))} pull --agent <you>`);
+  console.log(`Initialized agents-bus v${BUS_SEMVER} at ${busRoot}`);
+  console.log(
+    `Next: set AGENT_ID, then: node ${path.relative(process.cwd(), path.join(SKILL_ROOT, "scripts", "agent-bus.mjs"))} pull --agent <you>`
+  );
 }
 
 function copyIfExists(src, dest, force) {
@@ -411,9 +438,14 @@ function cmdOpen() {
   const busRoot = requireBus();
   const messages = readInbox(busRoot);
   const pending = syncOpenSections(busRoot, messages);
+  ensureWorkboard(busRoot);
   const openPath = path.join(busRoot, "OPEN.md");
   console.log(fs.readFileSync(openPath, "utf8"));
-  console.log(`\n---\npending_count: ${pending.length}`);
+  const board = boardSummary(busRoot);
+  console.log(`\n---\nagents_bus: v${BUS_SEMVER}`);
+  console.log(`pending_count: ${pending.length}`);
+  console.log(`workboard_open: ${board.open_count} (total ${board.total})`);
+  console.log(`by_status: ${JSON.stringify(board.by_status)}`);
   console.log(`bus: ${busRoot}`);
 }
 
@@ -423,6 +455,7 @@ function cmdPull(args) {
   const busRoot = requireBus();
   const messages = readInbox(busRoot);
   syncOpenSections(busRoot, messages);
+  ensureWorkboard(busRoot);
   const cursor = getCursor(busRoot, agent);
   const unread = unreadSince(messages, agent, cursor);
   const mark = args.mark !== false && args["no-mark"] !== true;
@@ -431,12 +464,22 @@ function cmdPull(args) {
   const unreadIds = new Set(unread.map((m) => m.id));
   const pendingForYou = pendingMessages(messages, agent);
 
+  const myTasks = listTasks(busRoot, { assignee: agent, open: true }).map((t) => ({
+    id: t.id,
+    status: t.status,
+    priority: t.priority,
+    title: t.title,
+  }));
+
   const out = {
+    agents_bus: BUS_SEMVER,
     agent,
     unread_count: unread.length,
     pending_ids: pendingForYou.map((m) => m.id),
     pending: pendingForYou.filter((m) => !unreadIds.has(m.id)).map(compactMsg),
     unread: unread.map(compactMsg),
+    my_open_tasks: myTasks,
+    workboard: boardSummary(busRoot),
   };
   emit(out);
 
@@ -458,6 +501,7 @@ function compactMsg(m) {
   if (m.body) out.body = m.body;
   if (m.artifacts && m.artifacts.length) out.artifacts = m.artifacts;
   if (m.thread_id) out.thread_id = m.thread_id;
+  if (m.task_id) out.task_id = m.task_id;
   if (m.requires_reply) out.requires_reply = true;
   if (m.responds_to) out.responds_to = m.responds_to;
   if (m.resolves) out.resolves = m.resolves;
@@ -480,37 +524,80 @@ function cmdPost(args) {
   if (!kind || !kinds.has(kind)) {
     die(`post requires --kind one of: ${[...kinds].join(", ")}`);
   }
-  const subject = args.subject;
+  let subject = args.subject;
   if (!subject) die("post requires --subject");
   let body = args.body || "";
   const limit = maxBody(cfg);
   if (body.length > limit) {
     die(`body exceeds ${limit} chars (${body.length}). Put detail in a doc and pass --artifact`);
   }
-  const artifacts = Array.isArray(args.artifact) ? args.artifact : args.artifact ? [args.artifact] : [];
+  const artifacts = Array.isArray(args.artifact)
+    ? args.artifact
+    : args.artifact
+      ? [args.artifact]
+      : [];
 
-  const msg = {
-    id: args.id || slugId(from, kind, subject),
-    ts: new Date().toISOString(),
-    from,
-    to,
-    kind,
-    subject,
-    body,
-    artifacts,
-    thread_id: args.thread || null,
-    requires_reply: !!args["requires-reply"],
-    responds_to: args["responds-to"] || null,
-    resolves: args.resolves || null,
-  };
+  const result = withLock(busRoot, () => {
+    ensureWorkboard(busRoot);
+    let taskId =
+      args["task-id"] || extractTaskId(subject) || extractTaskId(body) || null;
+    let createdTask = null;
 
-  withLock(busRoot, () => {
+    if (args["create-task"]) {
+      const project = args.project;
+      if (!project) die("--create-task requires --project <slug>");
+      createdTask = createTask(busRoot, {
+        project,
+        title: subject,
+        status: args["task-status"] || "todo",
+        priority: args.priority || "medium",
+        assignee:
+          args.assignee ||
+          (to.length === 1 && to[0] !== "all" ? to[0] : null),
+        thread: args.thread || null,
+        artifacts,
+        actor: from,
+      });
+      taskId = createdTask.id;
+      if (!extractTaskId(body)) {
+        body = `${taskId}: ${body}`.slice(0, limit);
+      }
+    }
+
+    if (taskId && !extractTaskId(subject)) {
+      subject = `${taskId} · ${subject}`;
+      if (subject.length > 200) subject = subject.slice(0, 200);
+    }
+
+    const msg = {
+      id: args.id || slugId(from, kind, subject),
+      ts: new Date().toISOString(),
+      from,
+      to,
+      kind,
+      subject,
+      body,
+      artifacts,
+      thread_id: args.thread || null,
+      task_id: taskId,
+      requires_reply: !!args["requires-reply"],
+      responds_to: args["responds-to"] || null,
+      resolves: args.resolves || null,
+    };
+
     const existing = readInbox(busRoot);
     if (existing.some((m) => m.id === msg.id)) die(`duplicate id: ${msg.id}`);
     appendInbox(busRoot, msg);
     syncOpenSections(busRoot, [...existing, msg]);
+    return { msg, createdTask };
   });
-  emit({ ok: true, message: compactMsg(msg) });
+
+  emit({
+    ok: true,
+    agents_bus: BUS_SEMVER,
+    message: compactMsg(result.msg),
+    ...(result.createdTask ? { created_task: result.createdTask } : {}),
+  });
 }
 
 function cmdAck(args) {
@@ -730,7 +817,9 @@ function cmdStatus() {
     const agent = f.replace(/\.json$/, "");
     unreadByAgent[agent] = unreadSince(messages, agent, getCursor(busRoot, agent)).length;
   }
+  ensureWorkboard(busRoot);
   emit({
+    agents_bus: BUS_SEMVER,
     bus: busRoot,
     host: os.hostname(),
     messages: messages.length,
@@ -739,7 +828,23 @@ function cmdStatus() {
     stale_claims: staleClaims,
     unread_by_agent: unreadByAgent,
     open_md: fs.existsSync(path.join(busRoot, "OPEN.md")),
+    workboard: boardSummary(busRoot),
   });
+}
+
+/** Rebuild argv flags for wb after `wb` subcommand. */
+function passthroughFlags(args) {
+  const out = [];
+  for (const [k, v] of Object.entries(args)) {
+    if (k === "_" || k === "pretty" || k === "help") continue;
+    if (v === true) out.push(`--${k}`);
+    else if (Array.isArray(v)) {
+      for (const item of v) out.push(`--${k}`, String(item));
+    } else if (v !== undefined && v !== null) {
+      out.push(`--${k}`, String(v));
+    }
+  }
+  return out;
 }
 
 function main() {
@@ -787,6 +892,16 @@ function main() {
     case "status":
       cmdStatus();
       break;
+    case "wb":
+    case "workboard": {
+      const busRoot = requireBus();
+      // Prefer pretty dumps for wb human ops when --pretty passed
+      if (PRETTY) {
+        // workboard.mjs always uses pretty JSON; leave as-is
+      }
+      runWbCommand(busRoot, args._.slice(1).concat(passthroughFlags(args)));
+      break;
+    }
     default:
       die(`unknown command: ${cmd}\nRun with no args for help.`);
   }

@@ -1,6 +1,7 @@
 {
-  "version": 1,
-  "name": "agent-bus",
+  "version": 2,
+  "semver": "2.0.0",
+  "name": "agents-bus",
   "max_body_chars": 800,
   "agents": ["cursor", "claude_code", "codex", "gemini", "founder"],
   "kinds": [
@@ -15,6 +16,10 @@
     "claim",
     "release"
   ],
+  "workboard": {
+    "enabled": true,
+    "dir": "workboard"
+  },
   "created_at": null,
-  "notes": "Bus directory is the source of truth for multi-agent handoffs. Do not write essay logs."
+  "notes": "agents-bus v2.0: OPEN + inbox + claims + workboard (TASK ids). No essay logs."
 }

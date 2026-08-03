@@ -1,17 +1,10 @@
-# Adapter — Claude Code
+# Adapter — Claude Code (agents-bus v2.0)
 
 ## Install
 
 ```bash
 ./install.sh
-# also copies to ~/.claude/skills/agent-bus
-```
-
-Or:
-
-```bash
-mkdir -p ~/.claude/skills
-cp -R . ~/.claude/skills/agent-bus
+# → ~/.claude/skills/agent-bus (+ ~/.cursor/skills if present)
 ```
 
 ## Project wiring
@@ -19,17 +12,11 @@ cp -R . ~/.claude/skills/agent-bus
 In `CLAUDE.md`:
 
 ```markdown
-## Multi-agent sync
-Skill: agent-bus (`~/.claude/skills/agent-bus`).
-Session start: `node ~/.claude/skills/agent-bus/scripts/agent-bus.mjs open`
-then `pull --agent claude_code`. Do not write long-form status updates
-into a shared markdown log — post to the bus instead.
+## Multi-agent sync — agents-bus v2.0
+Skill: agent-bus. Session: open → pull --agent claude_code → wb for TASKs.
+Do not write long-form status into a shared markdown log — post to the bus.
 ```
 
 ## Agent id
 
-Use `claude_code` as `--from` / `--agent`.
-
-## Slash-style habit
-
-Treat `/agent-bus` as: run open → pull → work → post/ack.
+Use `claude_code` for `--agent` / `--from` / `AGENT_ID`.

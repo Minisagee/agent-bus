@@ -1,22 +1,18 @@
-# Adapter — OpenAI Codex / ChatGPT agent
+# Adapter — OpenAI Codex (agents-bus v2.0)
 
 ## Install
 
-Copy skill into a path Codex can read (project or user skills dir):
-
 ```bash
 cp -R agent-bus <project>/.agents/skills/agent-bus
-# or user-level skills location used by your Codex setup
+# or user-level skills location for Codex
 ```
 
 ## Project wiring
 
-In `AGENTS.md`:
-
 ```markdown
-## Multi-agent sync
-Follow skill `.agents/skills/agent-bus/SKILL.md`.
-AGENT_ID=codex. Session: open → pull → work → post. No shared-log dumps.
+## Multi-agent sync — agents-bus v2.0
+Follow skill agent-bus. AGENT_ID=codex.
+Session: open → pull (my_open_tasks) → wb → post --task-id. No shared-log dumps.
 ```
 
 ## Commands
@@ -24,6 +20,5 @@ AGENT_ID=codex. Session: open → pull → work → post. No shared-log dumps.
 ```bash
 export AGENT_ID=codex
 node .agents/skills/agent-bus/scripts/agent-bus.mjs pull --agent codex
+node .agents/skills/agent-bus/scripts/agent-bus.mjs wb list --assignee codex --open
 ```
-
-Codex should execute the CLI via the shell tool, not re-implement JSONL by hand.
