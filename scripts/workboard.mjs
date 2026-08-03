@@ -342,6 +342,11 @@ export function updateTask(busRoot, id, patch, actor) {
 }
 
 export function setStatus(busRoot, id, status, actor, note) {
+  const prev = getTask(busRoot, id);
+  validateStatus(status);
+  if (prev.status === status) {
+    return { ...prev, noop: true };
+  }
   return updateTask(busRoot, id, { status, note }, actor);
 }
 
@@ -605,7 +610,19 @@ export function runWbCommand(busRoot, argv) {
       const status = args._[2] || args.to;
       if (!id || !status) die("status requires <TASK-id> <column>");
       const task = setStatus(busRoot, id, status, actor, args.note);
-      console.log(JSON.stringify({ ok: true, task }, null, 2));
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            ...(task.noop ? { noop: true } : {}),
+            task: task.noop
+              ? (({ noop, ...rest }) => rest)(task)
+              : task,
+          },
+          null,
+          2
+        )
+      );
       break;
     }
     case "assign": {

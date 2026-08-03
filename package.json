@@ -1,10 +1,13 @@
 {
   "name": "agent-bus",
-  "version": "2.0.0",
-  "description": "agents-bus v2.0 — multi-agent bus + workboard (TASK ids)",
+  "version": "2.1.0",
+  "description": "agents-bus v2.1 — sync/me, nack, idempotent_key, workboard",
   "type": "module",
   "bin": {
     "agent-bus": "./scripts/agent-bus.mjs"
+  },
+  "scripts": {
+    "test:v21": "node scripts/test-v21.mjs"
   },
   "files": [
     "SKILL.md",

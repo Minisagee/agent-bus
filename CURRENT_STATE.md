@@ -1,27 +1,29 @@
-# Current state — agents-bus 2.0.0
+# Current state — agents-bus 2.1.0
 
-**Updated:** 2026-08-03 22:40 UTC+1  
-**Repo:** https://github.com/Minisagee/agent-bus
+**Updated:** 2026-08-03 23:20  
+**Repo:** https://github.com/Minisagee/agent-bus  
+**Tag target:** `v2.1.0`
 
-## Shipped
+## Shipped in 2.1.0 (MVP A+B)
 
-| Area | Notes |
-|------|--------|
-| Bus v1 reliability | Cross-process lock, compact/thread/mark, tolerant JSONL, compact emit |
-| Workboard v2 | `scripts/workboard.mjs` + `agent-bus wb …` |
-| Message `task_id` | Optional link; auto-parse from subject/body; `--create-task` |
-| `pull` | Adds `my_open_tasks` + workboard summary |
-| Init | Scaffolds `workboard/` + config semver 2.0.0 |
-| Docs | SKILL / README / reference branded agents-bus v2.0 |
+| Feature | Notes |
+|---------|--------|
+| `sync` / `me` / `session` | one-shot session envelope |
+| Version drift fields | `cli_version`, `bus_semver`, `version_ok`, warnings; `--strict-version` |
+| `nack` | closes requires_reply; optional `--task-status` |
+| `--idempotent-key` | max 128; same payload = duplicate; mismatch = conflict; **inbox only** |
+| `wb status` noop | zero new activity when column unchanged |
+| Tests | `npm run test:v21` → `scripts/test-v21.mjs` |
 
-## Not in this package
+## Deferred (2.1.1+)
 
-- Project-specific OPEN content / seeded TASK rows (live in consuming monorepos under `docs/agent_sync/workboard/`)
-- Hosted PM product / Postgres / UI
+- MCP stdio wrapper  
+- Read-only HTML viewer  
 
-## Install targets
+## Install
 
-- `~/.claude/skills/agent-bus`
-- `~/.cursor/skills/agent-bus`
+```bash
+./install.sh   # or .\install.ps1
+```
 
-Use `install.ps1` / `install.sh` after pull.
+Targets `~/.claude/skills/agent-bus` and `~/.cursor/skills/agent-bus`.

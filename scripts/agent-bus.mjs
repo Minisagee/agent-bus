@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * agents-bus v2.0 — multi-agent coordination + workboard.
+ * agents-bus v2.1 — multi-agent coordination + workboard.
  * Zero dependencies. Works on Windows / macOS / Linux (Node 18+).
  *
  * Usage:
@@ -21,13 +21,16 @@ import {
   listTasks,
   materializeLatest,
   runWbCommand,
+  setStatus as wbSetStatus,
   wbUsage,
 } from "./workboard.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, "..");
-const BUS_SEMVER = "2.0.0";
+const BUS_SEMVER = "2.1.0";
+const BUS_SCHEMA = 2;
 const DEFAULT_MAX_BODY = 800;
+const MAX_IDEMPOTENT_KEY = 128;
 const DEFAULT_KINDS = [
   "fyi",
   "task",
@@ -36,6 +39,7 @@ const DEFAULT_KINDS = [
   "rfc",
   "decision",
   "ack",
+  "nack",
   "blocker",
   "claim",
   "release",
@@ -58,20 +62,27 @@ function usage() {
 
 Commands:
   init [--dir .agent-bus] [--force]   Scaffold bus + workboard in current project
+  sync|me --agent <id> [--no-mark] [--strict-version] [--full-open]
+                                      Session starter: unread + tasks + version check
   open                                Print OPEN.md + pending + workboard summary
   pull --agent <id> [--no-mark]       Unread + my_open_tasks (default: mark seen)
   post --from <id> --to <id[,id]> --kind <k> --subject <s> [--body <b>]
        [--thread <id>] [--requires-reply] [--responds-to <id>] [--resolves <id>]
-       [--task-id TASK-…] [--create-task --project <slug>] [--artifact <path>]...
+       [--task-id TASK-…] [--create-task --project <slug>]
+       [--idempotent-key <k>] [--artifact <path>]...
   ack --agent <id> --id <msg-id> [--note <text>]
+  nack --agent <id> --id <msg-id> [--note <text>] [--task-status blocked]
   mark --agent <id> [--id <msg-id>]   Advance cursor (to latest, or to given id)
   pending [--agent <id>]              Open requires_reply messages
   thread --id <thread-id>             All messages in a thread
   claim --agent <id> --claim <name> [--note <text>]
   release --claim <name> [--force]    Release own claim (--force for others')
   compact [--days 14]                 Archive old resolved messages to archive.jsonl
-  status                              Bus + workboard health
+  status [--agent <id>]               Bus + workboard health (+ per-agent filter)
   wb <cmd> ...                        Workboard (TASK ids, status, evidence, relations)
+
+Crash-safe session: sync --no-mark → work → mark   (see SKILL.md)
+Idempotency keys search active inbox.jsonl only (not archive after compact).
 
 Output is compact JSON by default; add --pretty for indented.
 
@@ -162,7 +173,76 @@ function maxBody(cfg) {
 }
 
 function validKinds(cfg) {
-  return new Set(Array.isArray(cfg.kinds) && cfg.kinds.length ? cfg.kinds : DEFAULT_KINDS);
+  const set = new Set(
+    Array.isArray(cfg.kinds) && cfg.kinds.length ? cfg.kinds : DEFAULT_KINDS
+  );
+  // v2.1 always allows nack even if bus.config frozen at v2.0 kinds list
+  set.add("nack");
+  return set;
+}
+
+function versionReport(cfg = {}) {
+  const busSemver = cfg.semver ? String(cfg.semver) : null;
+  const busSchema =
+    cfg.version !== undefined && cfg.version !== null ? cfg.version : null;
+  const warnings = [];
+  let version_ok = true;
+
+  if (busSemver && busSemver !== BUS_SEMVER) {
+    warnings.push(`bus.config.semver=${busSemver} cli=${BUS_SEMVER}`);
+    const bMaj = busSemver.split(".")[0];
+    const cMaj = BUS_SEMVER.split(".")[0];
+    if (bMaj !== cMaj) {
+      version_ok = false;
+      warnings.push(`major semver mismatch (bus ${bMaj} vs cli ${cMaj})`);
+    }
+  }
+  if (busSchema !== null && Number(busSchema) !== BUS_SCHEMA) {
+    warnings.push(`bus.config.version=${busSchema} expected schema ${BUS_SCHEMA}`);
+    if (Number(busSchema) < BUS_SCHEMA) {
+      // older schema still usable for read
+      if (Number(busSchema) < 1) version_ok = false;
+    }
+  }
+  // Infer lag when monorepo has workboard but very old config
+  return {
+    cli_version: BUS_SEMVER,
+    bus_schema: busSchema ?? BUS_SCHEMA,
+    bus_semver: busSemver,
+    version_ok,
+    version_warnings: warnings,
+  };
+}
+
+function extractOpenNow(busRoot) {
+  const openPath = path.join(busRoot, "OPEN.md");
+  if (!fs.existsSync(openPath)) {
+    return { now_count: 0, lines: [], path: null };
+  }
+  const text = fs.readFileSync(openPath, "utf8");
+  const m = text.match(/##\s+Now[\s\S]*?(?=\n##\s+|$)/i);
+  if (!m) return { now_count: 0, lines: [], path: "OPEN.md" };
+  const lines = m[0]
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => /^(\d+\.|[-*])\s|TASK-/i.test(l.trim()))
+    .slice(0, 20);
+  return { now_count: lines.length, lines, path: "OPEN.md" };
+}
+
+function payloadFingerprint({ from, to, kind, subject, body, task_id }) {
+  const toKey = Array.isArray(to) ? to.join(",") : String(to || "");
+  return [from, toKey, kind, subject || "", body || "", task_id || ""].join(
+    "\u0001"
+  );
+}
+
+function findByIdempotentKey(messages, from, key) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.from === from && m.idempotent_key === key) return m;
+  }
+  return null;
 }
 
 function writeJson(file, obj) {
@@ -410,21 +490,24 @@ function cmdInit(args) {
   materializeLatest(busRoot);
 
   const cfg = readConfig(busRoot);
-  cfg.version = 2;
+  cfg.version = BUS_SCHEMA;
   cfg.semver = BUS_SEMVER;
   cfg.name = cfg.name || "agents-bus";
   cfg.created_at = cfg.created_at || new Date().toISOString();
   cfg.updated_at = new Date().toISOString();
   cfg.project_root_hint = path.relative(busRoot, process.cwd()) || ".";
   cfg.workboard = cfg.workboard || { enabled: true, dir: "workboard" };
+  if (!Array.isArray(cfg.kinds) || !cfg.kinds.includes("nack")) {
+    cfg.kinds = [...DEFAULT_KINDS];
+  }
   cfg.notes =
     cfg.notes ||
-    "agents-bus v2.0: OPEN + inbox + claims + workboard (TASK ids). No essay logs.";
+    "agents-bus v2.1: sync/me + nack + idempotent_key + workboard. No essay logs.";
   writeJson(path.join(busRoot, "bus.config.json"), cfg);
 
   console.log(`Initialized agents-bus v${BUS_SEMVER} at ${busRoot}`);
   console.log(
-    `Next: set AGENT_ID, then: node ${path.relative(process.cwd(), path.join(SKILL_ROOT, "scripts", "agent-bus.mjs"))} pull --agent <you>`
+    `Next: set AGENT_ID, then: node ${path.relative(process.cwd(), path.join(SKILL_ROOT, "scripts", "agent-bus.mjs"))} sync --agent <you>`
   );
 }
 
@@ -453,6 +536,13 @@ function cmdPull(args) {
   const agent = args.agent || process.env.AGENT_ID;
   if (!agent) die("pull requires --agent or AGENT_ID");
   const busRoot = requireBus();
+  const cfg = readConfig(busRoot);
+  const v = versionReport(cfg);
+  if (args["strict-version"] && !v.version_ok) {
+    die(`version mismatch: ${v.version_warnings.join("; ")}`);
+  }
+  for (const w of v.version_warnings) warn(w);
+
   const messages = readInbox(busRoot);
   syncOpenSections(busRoot, messages);
   ensureWorkboard(busRoot);
@@ -460,7 +550,6 @@ function cmdPull(args) {
   const unread = unreadSince(messages, agent, cursor);
   const mark = args.mark !== false && args["no-mark"] !== true;
 
-  // Dedupe: a pending message already present in unread is referenced by id only.
   const unreadIds = new Set(unread.map((m) => m.id));
   const pendingForYou = pendingMessages(messages, agent);
 
@@ -471,21 +560,68 @@ function cmdPull(args) {
     title: t.title,
   }));
 
+  const claims = readJson(path.join(busRoot, "claims.json"), { claims: [] }).claims || [];
+  const now = Date.now();
+  const staleClaims = claims
+    .filter((c) => c.since && now - Date.parse(c.since) > STALE_CLAIM_HOURS * 3600000)
+    .map((c) => c.name);
+
   const out = {
     agents_bus: BUS_SEMVER,
+    ...v,
     agent,
+    bus: busRoot,
     unread_count: unread.length,
     pending_ids: pendingForYou.map((m) => m.id),
     pending: pendingForYou.filter((m) => !unreadIds.has(m.id)).map(compactMsg),
     unread: unread.map(compactMsg),
     my_open_tasks: myTasks,
     workboard: boardSummary(busRoot),
+    stale_claims: staleClaims,
   };
-  emit(out);
 
+  if (!args._silent) {
+    emit(out);
+  }
   if (mark && unread.length) {
     setCursor(busRoot, agent, unread[unread.length - 1]);
   }
+  return { out, busRoot, agent };
+}
+
+/**
+ * Session starter (v2.1): pull envelope + open Now excerpt + protocol hint.
+ * Prefer: sync --no-mark → work → mark  when crash-sensitive.
+ */
+function cmdSync(args) {
+  const agent = args.agent || process.env.AGENT_ID;
+  if (!agent) die("sync requires --agent or AGENT_ID");
+  const { out, busRoot } = cmdPull({ ...args, _silent: true });
+  const open_excerpt = extractOpenNow(busRoot);
+  const protocol = [
+    "ack/nack close messages only — TASK done needs wb status",
+    "crash-safe: sync --no-mark then mark after work",
+    "post with --task-id; status transitions on workboard",
+    "idempotent_key only covers active inbox (not archive after compact)",
+  ];
+  const syncOut = {
+    ...out,
+    open_excerpt,
+    protocol,
+  };
+  if (args["full-open"]) {
+    syncOut.open_md = fs.existsSync(path.join(busRoot, "OPEN.md"))
+      ? fs.readFileSync(path.join(busRoot, "OPEN.md"), "utf8")
+      : null;
+  }
+  emit(syncOut);
+}
+
+function cmdMe(args) {
+  if (!args.agent && !process.env.AGENT_ID) {
+    die("me requires AGENT_ID or --agent");
+  }
+  cmdSync(args);
 }
 
 /** Omit null/empty/false fields — every emitted char costs tokens downstream. */
@@ -502,6 +638,7 @@ function compactMsg(m) {
   if (m.artifacts && m.artifacts.length) out.artifacts = m.artifacts;
   if (m.thread_id) out.thread_id = m.thread_id;
   if (m.task_id) out.task_id = m.task_id;
+  if (m.idempotent_key) out.idempotent_key = m.idempotent_key;
   if (m.requires_reply) out.requires_reply = true;
   if (m.responds_to) out.responds_to = m.responds_to;
   if (m.resolves) out.resolves = m.resolves;
@@ -537,6 +674,15 @@ function cmdPost(args) {
       ? [args.artifact]
       : [];
 
+  let idempKey = args["idempotent-key"] || args.idempotent_key || null;
+  if (idempKey !== null && idempKey !== undefined) {
+    idempKey = String(idempKey);
+    if (idempKey.length === 0) die("--idempotent-key must be non-empty");
+    if (idempKey.length > MAX_IDEMPOTENT_KEY) {
+      die(`--idempotent-key max ${MAX_IDEMPOTENT_KEY} chars`);
+    }
+  }
+
   const result = withLock(busRoot, () => {
     ensureWorkboard(busRoot);
     let taskId =
@@ -569,6 +715,37 @@ function cmdPost(args) {
       if (subject.length > 200) subject = subject.slice(0, 200);
     }
 
+    const existing = readInbox(busRoot);
+
+    const fingerprint = payloadFingerprint({
+      from,
+      to,
+      kind,
+      subject,
+      body,
+      task_id: taskId,
+    });
+
+    if (idempKey) {
+      const prior = findByIdempotentKey(existing, from, idempKey);
+      if (prior) {
+        const priorFp = payloadFingerprint({
+          from: prior.from,
+          to: prior.to,
+          kind: prior.kind,
+          subject: prior.subject,
+          body: prior.body || "",
+          task_id: prior.task_id || null,
+        });
+        if (priorFp === fingerprint) {
+          return { msg: prior, createdTask: null, duplicate: true };
+        }
+        die(
+          `idempotent_key conflict: key already used with different payload (msg ${prior.id}). Use a new key or same body/subject/kind/to/task_id.`
+        );
+      }
+    }
+
     const msg = {
       id: args.id || slugId(from, kind, subject),
       ts: new Date().toISOString(),
@@ -584,18 +761,19 @@ function cmdPost(args) {
       responds_to: args["responds-to"] || null,
       resolves: args.resolves || null,
     };
+    if (idempKey) msg.idempotent_key = idempKey;
 
-    const existing = readInbox(busRoot);
     if (existing.some((m) => m.id === msg.id)) die(`duplicate id: ${msg.id}`);
     appendInbox(busRoot, msg);
     syncOpenSections(busRoot, [...existing, msg]);
-    return { msg, createdTask };
+    return { msg, createdTask, duplicate: false };
   });
 
   emit({
     ok: true,
     agents_bus: BUS_SEMVER,
     message: compactMsg(result.msg),
+    ...(result.duplicate ? { duplicate: true } : {}),
     ...(result.createdTask ? { created_task: result.createdTask } : {}),
   });
 }
@@ -614,9 +792,6 @@ function cmdAck(args) {
     if (!target) die(`message not found: ${id}`);
 
     const note = args.note || `Ack ${id}`;
-    // Addressed to sender only — broadcasting acks to "all" made every agent
-    // pull every ack. Cursor is NOT advanced here: jumping it would skip
-    // unread messages posted since this agent's last pull.
     const m = {
       id: slugId(agent, "ack", id),
       ts: new Date().toISOString(),
@@ -627,6 +802,7 @@ function cmdAck(args) {
       body: note.slice(0, maxBody(cfg)),
       artifacts: [],
       thread_id: target.thread_id || null,
+      task_id: target.task_id || null,
       requires_reply: false,
       responds_to: id,
       resolves: id,
@@ -636,6 +812,58 @@ function cmdAck(args) {
     return m;
   });
   emit({ ok: true, resolved: id, message: compactMsg(msg) });
+}
+
+function cmdNack(args) {
+  const agent = args.agent || process.env.AGENT_ID;
+  if (!agent) die("nack requires --agent or AGENT_ID");
+  const id = args.id;
+  if (!id) die("nack requires --id <msg-id>");
+  const busRoot = requireBus();
+  const cfg = readConfig(busRoot);
+  const taskStatus = args["task-status"] || null;
+
+  const result = withLock(busRoot, () => {
+    const messages = readInbox(busRoot);
+    const target = messages.find((m) => m.id === id);
+    if (!target) die(`message not found: ${id}`);
+
+    const note = args.note || `Nack ${id}`;
+    const m = {
+      id: slugId(agent, "nack", id),
+      ts: new Date().toISOString(),
+      from: agent,
+      to: [target.from],
+      kind: "nack",
+      subject: `nack: ${target.subject}`,
+      body: note.slice(0, maxBody(cfg)),
+      artifacts: [],
+      thread_id: target.thread_id || null,
+      task_id: target.task_id || null,
+      requires_reply: false,
+      responds_to: id,
+      resolves: id,
+    };
+    appendInbox(busRoot, m);
+    let task = null;
+    if (taskStatus) {
+      const tid = target.task_id || extractTaskId(target.subject);
+      if (!tid) {
+        die("--task-status set but target message has no task_id");
+      }
+      ensureWorkboard(busRoot);
+      task = wbSetStatus(busRoot, tid, taskStatus, agent, note);
+    }
+    syncOpenSections(busRoot, [...messages, m]);
+    return { msg: m, task };
+  });
+  emit({
+    ok: true,
+    resolved: id,
+    nack: true,
+    message: compactMsg(result.msg),
+    ...(result.task ? { task: result.task } : {}),
+  });
 }
 
 function cmdMark(args) {
@@ -799,8 +1027,10 @@ function cmdCompact(args) {
   emit({ ok: true, ...result, days });
 }
 
-function cmdStatus() {
+function cmdStatus(args = {}) {
   const busRoot = requireBus();
+  const cfg = readConfig(busRoot);
+  const v = versionReport(cfg);
   const messages = readInbox(busRoot);
   const pending = pendingMessages(messages);
   const claims = readJson(path.join(busRoot, "claims.json"), { claims: [] }).claims || [];
@@ -818,8 +1048,10 @@ function cmdStatus() {
     unreadByAgent[agent] = unreadSince(messages, agent, getCursor(busRoot, agent)).length;
   }
   ensureWorkboard(busRoot);
-  emit({
+  const agent = args.agent || process.env.AGENT_ID || null;
+  const out = {
     agents_bus: BUS_SEMVER,
+    ...v,
     bus: busRoot,
     host: os.hostname(),
     messages: messages.length,
@@ -829,7 +1061,18 @@ function cmdStatus() {
     unread_by_agent: unreadByAgent,
     open_md: fs.existsSync(path.join(busRoot, "OPEN.md")),
     workboard: boardSummary(busRoot),
-  });
+  };
+  if (agent) {
+    out.agent = agent;
+    out.my_open_tasks = listTasks(busRoot, { assignee: agent, open: true }).map((t) => ({
+      id: t.id,
+      status: t.status,
+      priority: t.priority,
+      title: t.title,
+    }));
+    out.unread_count = unreadByAgent[agent] ?? unreadSince(messages, agent, getCursor(busRoot, agent)).length;
+  }
+  emit(out);
 }
 
 /** Rebuild argv flags for wb after `wb` subcommand. */
@@ -859,6 +1102,13 @@ function main() {
     case "init":
       cmdInit(args);
       break;
+    case "sync":
+    case "session":
+      cmdSync(args);
+      break;
+    case "me":
+      cmdMe(args);
+      break;
     case "open":
       cmdOpen();
       break;
@@ -870,6 +1120,9 @@ function main() {
       break;
     case "ack":
       cmdAck(args);
+      break;
+    case "nack":
+      cmdNack(args);
       break;
     case "mark":
       cmdMark(args);
@@ -890,15 +1143,11 @@ function main() {
       cmdCompact(args);
       break;
     case "status":
-      cmdStatus();
+      cmdStatus(args);
       break;
     case "wb":
     case "workboard": {
       const busRoot = requireBus();
-      // Prefer pretty dumps for wb human ops when --pretty passed
-      if (PRETTY) {
-        // workboard.mjs always uses pretty JSON; leave as-is
-      }
       runWbCommand(busRoot, args._.slice(1).concat(passthroughFlags(args)));
       break;
     }
