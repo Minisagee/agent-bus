@@ -1,13 +1,15 @@
 {
   "name": "agent-bus",
-  "version": "2.1.1",
-  "description": "agents-bus v2.1.1 — sync/me, nack, idempotent_key, workboard, MCP, HTML viewer",
+  "version": "2.2.0",
+  "description": "agents-bus v2.2.0 — sync/me, nack, idempotent_key, workboard, MCP, HTML viewer, claim-guard",
   "type": "module",
   "bin": {
     "agent-bus": "./scripts/agent-bus.mjs"
   },
   "scripts": {
-    "test:v21": "node scripts/test-v21.mjs"
+    "test": "node scripts/test-v21.mjs && node scripts/test-claim-guard.mjs",
+    "test:v21": "node scripts/test-v21.mjs",
+    "test:guard": "node scripts/test-claim-guard.mjs"
   },
   "files": [
     "SKILL.md",

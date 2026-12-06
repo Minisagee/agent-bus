@@ -57,7 +57,7 @@ assert(r.status === 0, "init: " + r.stderr);
 // Override bus config with matching semver
 const cfgPath = path.join(bus, "bus.config.json");
 const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-cfg.semver = "2.1.1";
+cfg.semver = "2.2.0";
 cfg.version = 2;
 fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
 
@@ -209,11 +209,11 @@ try {
 } catch {
   syncOut = parseLastJson(r.stdout);
 }
-assert(syncOut.cli_version === "2.1.1", "cli_version");
+assert(syncOut.cli_version === "2.2.0", "cli_version");
 assert(Array.isArray(syncOut.protocol), "protocol array");
 assert(syncOut.open_excerpt !== undefined, "open_excerpt");
 
-// view generates HTML + data (v2.1.1)
+// view generates HTML + data (v2.2.0)
 r = run(["view"], env);
 assert(r.status === 0, "view: " + r.stderr);
 const vw = parseLastJson(r.stdout);
@@ -248,4 +248,4 @@ assert(
   "mcp init response: " + (mcpR.stdout || mcpR.stderr).slice(0, 200)
 );
 
-console.log("OK agents-bus v2.1.1 tests passed at", tmp);
+console.log("OK agents-bus v2.2.0 tests passed at", tmp);

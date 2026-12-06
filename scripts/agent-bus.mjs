@@ -29,10 +29,11 @@ import {
   workboardDir,
 } from "./workboard.mjs";
 import { buildViewerHtml } from "./viewer-html.mjs";
+import { installHook as installClaimGuard } from "./claim-guard.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, "..");
-const BUS_SEMVER = "2.1.1";
+const BUS_SEMVER = "2.2.0";
 const BUS_SCHEMA = 2;
 const DEFAULT_MAX_BODY = 800;
 const MAX_IDEMPOTENT_KEY = 128;
@@ -85,6 +86,7 @@ Commands:
   compact [--days 14]                 Archive old resolved messages to archive.jsonl
   status [--agent <id>]               Bus + workboard health (+ per-agent filter)
   view [--write] [--inbox-limit N]    Regenerate read-only board HTML (file:// ok)
+  guard install                       Pre-commit hook: block commits on files other agents claimed
   wb <cmd> ...                        Workboard (TASK ids, status, evidence, relations)
 
 MCP (optional): node scripts/mcp-server.mjs  — see README
@@ -97,6 +99,7 @@ Output is compact JSON by default; add --pretty for indented.
 Env:
   AGENT_BUS_DIR   Override bus directory (absolute or relative to cwd)
   AGENT_ID        Default --agent / --from
+  AGENT_SESSION   Optional session id: claims and claim-guard tell two windows of one agent apart
 
 Find bus: walk parents for .agent-bus/bus.config.json or docs/agent_sync/bus.config.json
 `);
@@ -510,7 +513,7 @@ function cmdInit(args) {
   }
   cfg.notes =
     cfg.notes ||
-    "agents-bus v2.1.1: sync/me + nack + idempotent_key + workboard + view + MCP. No essay logs.";
+    "agents-bus v2.2.0: sync/me + nack + idempotent_key + workboard + view + MCP + claim-guard. No essay logs.";
   writeJson(path.join(busRoot, "bus.config.json"), cfg);
 
   console.log(`Initialized agents-bus v${BUS_SEMVER} at ${busRoot}`);
@@ -938,6 +941,7 @@ function cmdClaim(args) {
     data.claims.push({
       name,
       agent,
+      ...(process.env.AGENT_SESSION ? { session: process.env.AGENT_SESSION } : {}),
       since: new Date().toISOString(),
       note: args.note || "",
     });
@@ -1225,6 +1229,11 @@ function main() {
     case "view":
       cmdView(args);
       break;
+    case "guard": {
+      if (args._[1] !== "install") die("usage: guard install   (adds claim-guard to .git/hooks/pre-commit)");
+      emit({ ok: true, ...installClaimGuard(process.cwd()) });
+      break;
+    }
     case "wb":
     case "workboard": {
       const busRoot = requireBus();

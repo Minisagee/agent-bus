@@ -1,10 +1,18 @@
-# Current state — agents-bus 2.1.1
+# Current state — agents-bus 2.2.0
 
-**Updated:** 2026-08-03 23:40  
+**Updated:** 2026-12-06  
 **Repo:** https://github.com/Minisagee/agent-bus  
-**Tag target:** `v2.1.1`
+**Tag target:** `v2.2.0`
 
-## Shipped in 2.1.1
+## Shipped in 2.2.0
+
+| Feature | Notes |
+|---------|--------|
+| `guard install` | Appends `scripts/claim-guard.mjs` to `.git/hooks/pre-commit`. Blocks commits that stage files under another agent's warm path claim. Fails open. |
+| `AGENT_SESSION` | Optional; stored on claims so two windows of one agent are told apart. |
+| Tests + CI | `npm test` runs `test-v21` + `test-claim-guard` (unit + real git e2e). GitHub Actions: Linux/Windows/macOS × Node 18/22. |
+
+## Already in 2.1.1
 
 | Feature | Notes |
 |---------|--------|
