@@ -25,7 +25,7 @@ import { spawnSync } from "node:child_process";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, "agent-bus.mjs");
 const SERVER_NAME = "agents-bus";
-const SERVER_VERSION = "2.1.1";
+const SERVER_VERSION = "2.2.0";
 
 const PROTOCOL_VERSION = "2024-11-05";
 

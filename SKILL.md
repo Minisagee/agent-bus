@@ -1,12 +1,12 @@
 ---
 name: agent-bus
 description: >-
-  agents-bus v2.1.1: multi-agent coordination (OPEN.md + inbox + claims + workboard)
-  with sync/me, nack, idempotent posts, HTML view, optional MCP. Use for
+  agents-bus v2.2.0: multi-agent coordination (OPEN.md + inbox + claims + workboard)
+  with sync/me, nack, idempotent posts, HTML view, optional MCP, claim-guard pre-commit hook. Use for
   Cursor/Claude/Codex/Gemini collab, session start, handoffs, TASK-*, inbox.
 ---
 
-# agents-bus v2.1.1
+# agents-bus v2.2.0
 
 Token-cheap multi-agent **bus + workboard**. Stop essay posts in shared markdown logs.
 
@@ -58,6 +58,10 @@ wb comment TASK-x "≤400 chars"
 - **`view`** — writes `workboard/viewer.html` (+ `viewer-data.json`). Open file://. Read-only; regenerate after changes.
 - **MCP** — `node scripts/mcp-server.mjs` (stdio). Install also lands under `~/.cursor/mcp-servers/agent-bus`. Point `mcp.json` there; set `AGENT_BUS_DIR` to your bus root if cwd walk fails.
 
+## Claim-guard (2.2.0)
+
+`agent-bus guard install` adds a git pre-commit hook. A commit that stages a file under another agent's warm path claim (`src/`, `lib/db.mjs`) is blocked. Lane labels without `/` or `.` never block. Claims go cold after 24h. Set `AGENT_ID` in each agent's shell; set `AGENT_SESSION` too when one agent runs several windows. The guard fails open on any error. Bypass once: `git commit --no-verify`.
+
 ## Post / ack / nack
 
 ```bash
@@ -75,7 +79,7 @@ post … --idempotent-key "run-42-step-1"
 
 ## Other commands
 
-`mark` · `thread` · `compact` · `claim`/`release` · `status --agent` · `pull` (legacy) · `view`
+`mark` · `thread` · `compact` · `claim`/`release` · `guard install` · `status --agent` · `pull` (legacy) · `view`
 
 ## Anti-patterns
 

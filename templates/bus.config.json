@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "semver": "2.1.1",
+  "semver": "2.2.0",
   "name": "agents-bus",
   "max_body_chars": 800,
   "agents": ["cursor", "claude_code", "codex", "gemini", "founder"],
@@ -22,5 +22,5 @@
     "dir": "workboard"
   },
   "created_at": null,
-  "notes": "agents-bus v2.1.1: sync/me + nack + idempotent_key + workboard + view + MCP."
+  "notes": "agents-bus v2.2.0: sync/me + nack + idempotent_key + workboard + view + MCP + claim-guard."
 }
